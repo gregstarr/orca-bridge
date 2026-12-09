@@ -518,6 +518,102 @@ class TestOrcaBridgeMVP(unittest.TestCase):
         self.assertEqual(meta["seam_position"], "aligned")
         self.assertNotIn("extra_overrides", meta)
 
+    def test_smart_support_config_filtering_and_number_decoding(self) -> None:
+        fs_payload = {
+            "btType": "BTFSValueMap-59",
+            "value": [
+                {
+                    "btType": "BTFSValueMapEntry-2077",
+                    "key": {"btType": "BTFSValueString-1422", "value": "JSD"},
+                    "value": {
+                        "btType": "BTFSValueMap-59",
+                        "value": [
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "subtype"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "normal_part"},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "wall_loops"},
+                                "value": {"btType": "BTFSValueNumber-772", "value": 1.0},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "bottom_shell_layers"},
+                                "value": {"btType": "BTFSValueNumber-772", "value": 0.0},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "top_shell_layers"},
+                                "value": {"btType": "BTFSValueNumber-772", "value": 3.0},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "sparse_infill_pattern"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "lightning"},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "sparse_infill_density"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "15%"},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "enable_support"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "0"},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "orca_support_role"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "smart_drum"},
+                            },
+                        ],
+                    },
+                }
+            ],
+        }
+        decoded = decode_fs_map(fs_payload)
+        self.assertEqual(decoded["JSD"]["wall_loops"], "1")
+        self.assertEqual(decoded["JSD"]["bottom_shell_layers"], "0")
+        self.assertEqual(decoded["JSD"]["top_shell_layers"], "3")
+
+        xml_str = build_model_settings_xml(
+            [
+                MeshPartInput(
+                    name="SUP_Drum_1",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config=decoded["JSD"],
+                ),
+                MeshPartInput(
+                    name="SUP_Blocker_1",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={
+                        "subtype": "support_blocker",
+                        "orca_support_role": "blocker",
+                    },
+                ),
+            ]
+        )
+        root = ET.fromstring(xml_str)
+        parts = root.findall("object/part")
+        self.assertEqual(len(parts), 2)
+        drum_meta = {m.attrib["key"]: m.attrib["value"] for m in parts[0].findall("metadata")}
+        self.assertEqual(drum_meta["wall_loops"], "1")
+        self.assertEqual(drum_meta["bottom_shell_layers"], "0")
+        self.assertEqual(drum_meta["top_shell_layers"], "3")
+        self.assertEqual(drum_meta["sparse_infill_pattern"], "lightning")
+        self.assertEqual(drum_meta["sparse_infill_density"], "15%")
+        self.assertEqual(drum_meta["enable_support"], "0")
+        self.assertNotIn("orca_support_role", drum_meta)
+
+        blocker_meta = {m.attrib["key"]: m.attrib["value"] for m in parts[1].findall("metadata")}
+        self.assertEqual(parts[1].attrib["subtype"], "support_blocker")
+        self.assertEqual(blocker_meta["extruder"], "0")
+        self.assertNotIn("orca_support_role", blocker_meta)
+
 
 if __name__ == "__main__":
     unittest.main()

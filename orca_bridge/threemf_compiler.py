@@ -28,7 +28,7 @@ ORDERED_ORCA_KEYS = (
     "extruder",
     "enable_support",
 )
-RESERVED_CONFIG_KEYS = frozenset({"subtype", "name", "matrix", "extra_overrides"})
+RESERVED_CONFIG_KEYS = frozenset({"subtype", "name", "matrix", "extra_overrides", "orca_support_role"})
 VALID_ORCA_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
 
 Vertex = tuple[float, float, float]

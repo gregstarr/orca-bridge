@@ -351,7 +351,14 @@ def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
     cleaned: dict[str, dict[str, str]] = {}
     for tid, cfg in raw.items():
         if isinstance(cfg, dict):
-            flat = {str(k): str(v) for k, v in cfg.items()}
+            flat: dict[str, str] = {}
+            for k, v in cfg.items():
+                if isinstance(v, bool):
+                    flat[str(k)] = "1" if v else "0"
+                elif isinstance(v, float) and v.is_integer():
+                    flat[str(k)] = str(int(v))
+                else:
+                    flat[str(k)] = str(v)
             extra_raw = flat.pop("extra_overrides", "")
             if extra_raw.strip():
                 flat.update(parse_extra_overrides(extra_raw))
