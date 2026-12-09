@@ -474,6 +474,50 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             {"JHD": {"subtype": "modifier_part", "sparse_infill_density": "100%"}},
         )
 
+    def test_extra_overrides_parsing_and_arbitrary_key_passthrough(self) -> None:
+        from threemf_compiler import parse_extra_overrides
+
+        parsed = parse_extra_overrides(
+            "ironing_type = top, fuzzy_skin=outside; top_shell_layers=6\nbridge_flow=0.9,"
+        )
+        self.assertEqual(
+            parsed,
+            {
+                "ironing_type": "top",
+                "fuzzy_skin": "outside",
+                "top_shell_layers": "6",
+                "bridge_flow": "0.9",
+            },
+        )
+        with self.assertRaises(ValueError):
+            parse_extra_overrides("ironing_type top")
+        with self.assertRaises(ValueError):
+            parse_extra_overrides("bad key=1")
+
+        # Verify arbitrary keys pass through into model_settings.config XML
+        xml_str = build_model_settings_xml(
+            [
+                MeshPartInput(
+                    name="Bracket",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={
+                        "subtype": "modifier_part",
+                        "wall_loops": "4",
+                        "extra_overrides": "ironing_type=top, seam_position=aligned, wall_loops=6",
+                    },
+                )
+            ]
+        )
+        root = ET.fromstring(xml_str)
+        part = root.find("object/part")
+        assert part is not None
+        meta = {m.attrib["key"]: m.attrib["value"] for m in part.findall("metadata")}
+        self.assertEqual(meta["wall_loops"], "6")
+        self.assertEqual(meta["ironing_type"], "top")
+        self.assertEqual(meta["seam_position"], "aligned")
+        self.assertNotIn("extra_overrides", meta)
+
 
 if __name__ == "__main__":
     unittest.main()

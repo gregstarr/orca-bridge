@@ -132,10 +132,25 @@
     const preview = GCodePreview.init({
       canvas,
       buildVolume: { x: 250, y: 250, z: 250 },
+      backgroundColor: '#11161d',
+      extrusionColor: ['#f97316', '#38bdf8', '#22c55e', '#facc15'],
+      topLayerColor: '#fde047',
+      lastSegmentColor: '#38bdf8',
+      travelColor: '#64748b',
+      disableGradient: true,
       renderTravel: false,
       renderExtrusion: true,
       lineWidth: 0.45,
       lineHeight: 0.2,
+    });
+    if (preview.scene && preview.scene.background && typeof preview.scene.background.set === 'function') {
+      preview.scene.background.set('#11161d');
+    }
+    if (preview.renderer && typeof preview.renderer.setClearColor === 'function') {
+      preview.renderer.setClearColor(0x11161d, 1);
+    }
+    window.addEventListener('resize', () => {
+      if (typeof preview.resize === 'function') preview.resize();
     });
 
     async function loadJob() {

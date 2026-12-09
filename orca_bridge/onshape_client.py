@@ -343,11 +343,17 @@ def decode_fs_value(node: Any) -> Any:
 
 def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
     """Decode evaluateFeatureScript result into {transientId: {orca_key: value}}."""
+    from threemf_compiler import parse_extra_overrides
+
     raw = decode_fs_value(node)
     if not isinstance(raw, dict):
         return {}
     cleaned: dict[str, dict[str, str]] = {}
     for tid, cfg in raw.items():
         if isinstance(cfg, dict):
-            cleaned[str(tid)] = {str(k): str(v) for k, v in cfg.items()}
+            flat = {str(k): str(v) for k, v in cfg.items()}
+            extra_raw = flat.pop("extra_overrides", "")
+            if extra_raw.strip():
+                flat.update(parse_extra_overrides(extra_raw))
+            cleaned[str(tid)] = flat
     return cleaned

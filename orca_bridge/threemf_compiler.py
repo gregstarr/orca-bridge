@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import re
 import struct
 from typing import Any
 from xml.sax.saxutils import escape
@@ -27,6 +28,8 @@ ORDERED_ORCA_KEYS = (
     "extruder",
     "enable_support",
 )
+RESERVED_CONFIG_KEYS = frozenset({"subtype", "name", "matrix", "extra_overrides"})
+VALID_ORCA_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
 
 Vertex = tuple[float, float, float]
 Triangle = tuple[int, int, int]
@@ -172,6 +175,33 @@ def _deterministic_uuid(index: int) -> str:
     return f"{index:08x}-61cb-4c03-9d28-80fed5dfa1dc"
 
 
+def parse_extra_overrides(raw: str) -> dict[str, str]:
+    """Parse comma/semicolon/newline-separated 'key=value' overrides into a dict."""
+    parsed: dict[str, str] = {}
+    if not raw or not raw.strip():
+        return parsed
+
+    for token in re.split(r"[,;\r\n]+", raw):
+        item = token.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise ValueError(
+                f"Invalid Extra Override '{item}': expected 'key=value' (e.g. ironing_type=top)."
+            )
+        key, val = item.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if not key or not VALID_ORCA_KEY_RE.match(key):
+            raise ValueError(
+                f"Invalid Orca setting key '{key}' in Extra Overrides (use letters, digits, '_', '-', '.', ':')."
+            )
+        if not val:
+            raise ValueError(f"Empty value for Orca setting '{key}' in Extra Overrides.")
+        parsed[key] = val
+    return parsed
+
+
 def build_model_settings_xml(
     parts: list[MeshPartInput],
     assembly_name: str = "Print_Prep",
@@ -180,18 +210,35 @@ def build_model_settings_xml(
     assembly_obj_id = len(parts) + 1
     part_blocks: list[str] = []
     for idx, part in enumerate(parts, start=1):
-        subtype = str(part.orca_config.get("subtype") or "normal_part")
+        merged_cfg: dict[str, Any] = dict(part.orca_config or {})
+        raw_extra = merged_cfg.pop("extra_overrides", None)
+        if isinstance(raw_extra, str) and raw_extra.strip():
+            merged_cfg.update(parse_extra_overrides(raw_extra))
+
+        subtype = str(merged_cfg.get("subtype") or "normal_part")
         meta_lines = [
             f'      <metadata key="name" value="{_xml_attr(part.name)}"/>',
             '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
         ]
         # OrcaSlicer 2.5.3 writes extruder="0" (inherit) on modifier/blocker parts unless explicitly set
-        if subtype != "normal_part" and "extruder" not in part.orca_config:
+        if subtype != "normal_part" and "extruder" not in merged_cfg:
             meta_lines.append('      <metadata key="extruder" value="0"/>')
+
+        emitted: set[str] = set()
         for key in ORDERED_ORCA_KEYS:
-            if key in part.orca_config and part.orca_config[key] is not None:
-                val = str(part.orca_config[key])
+            if key in merged_cfg and merged_cfg[key] is not None:
+                val = str(merged_cfg[key])
                 meta_lines.append(f'      <metadata key="{key}" value="{_xml_attr(val)}"/>')
+                emitted.add(key)
+
+        for key in sorted(merged_cfg.keys()):
+            if key in emitted or key in RESERVED_CONFIG_KEYS or merged_cfg[key] is None:
+                continue
+            if not VALID_ORCA_KEY_RE.match(key):
+                raise ValueError(f"Invalid Orca metadata key '{key}' on part '{part.name}'.")
+            val = str(merged_cfg[key])
+            meta_lines.append(f'      <metadata key="{key}" value="{_xml_attr(val)}"/>')
+
         meta_lines.append(
             '      <mesh_stat edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>'
         )
