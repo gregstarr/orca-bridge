@@ -48,6 +48,77 @@ class ExportedPart:
     orca_config: dict[str, Any] = field(default_factory=dict)
 
 
+class _StdlibResponse:
+    """Minimal httpx.Response-compatible wrapper backed by Python stdlib urllib."""
+
+    def __init__(self, status_code: int, headers: dict[str, str], url: str, content: bytes) -> None:
+        self.status_code = status_code
+        self.headers = {k.lower(): v for k, v in headers.items()}
+        self.url = url
+        self.content = content
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+    def json(self) -> Any:
+        import json as _json
+
+        return _json.loads(self.text)
+
+
+def _stdlib_http_request(
+    method: str,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    json_body: Any = None,
+    headers: dict[str, str] | None = None,
+    timeout_sec: float = 60.0,
+) -> _StdlibResponse:
+    import json as _json
+    import urllib.error
+    from urllib.parse import urlencode
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, hdrs, newurl):  # type: ignore[override]
+            return None
+
+    full_url = url
+    if params:
+        sep = "&" if "?" in full_url else "?"
+        full_url = f"{full_url}{sep}{urlencode(params)}"
+
+    req_headers = dict(headers or {})
+    data: bytes | None = None
+    if json_body is not None:
+        data = _json.dumps(json_body).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    req = urllib.request.Request(full_url, data=data, headers=req_headers, method=method)
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            return _StdlibResponse(
+                status_code=getattr(resp, "status", resp.getcode()),
+                headers=dict(resp.headers.items()),
+                url=full_url,
+                content=resp.read(),
+            )
+    except urllib.error.HTTPError as err:
+        try:
+            body = err.read()
+        except Exception:
+            body = b""
+        return _StdlibResponse(
+            status_code=err.code,
+            headers=dict(err.headers.items()) if err.headers else {},
+            url=full_url,
+            content=body,
+        )
+
+
 class OnshapeClient:
     def __init__(
         self,
@@ -68,8 +139,8 @@ class OnshapeClient:
             or self.secret_key.startswith("YOUR_")
         ):
             raise ValueError(
-                "Missing or placeholder ONSHAPE_ACCESS_KEY / ONSHAPE_SECRET_KEY in orca_bridge/.env. "
-                "Generate keys at https://dev-portal.onshape.com/keys and paste them into orca_bridge/.env."
+                "Missing or placeholder ONSHAPE_ACCESS_KEY / ONSHAPE_SECRET_KEY. "
+                "Generate keys at https://dev-portal.onshape.com/keys and enter them in settings or orca_bridge/.env."
             )
 
         token = base64.b64encode(
@@ -82,12 +153,42 @@ class OnshapeClient:
         }
 
     def _client(self) -> Any:
-        import httpx
+        try:
+            import httpx
+        except ImportError:
+            return None
 
         return httpx.Client(
             base_url=self.base_url,
             timeout=self.timeout_sec,
             follow_redirects=False,
+        )
+
+    def _send_once(
+        self,
+        client: Any,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None,
+        json_body: Any,
+        headers: dict[str, str],
+    ) -> Any:
+        if client is not None:
+            return client.request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                headers=headers,
+            )
+        return _stdlib_http_request(
+            method,
+            url,
+            params=params,
+            json_body=json_body,
+            headers=headers,
+            timeout_sec=self.timeout_sec,
         )
 
     def _request(
@@ -100,6 +201,7 @@ class OnshapeClient:
         headers: dict[str, str] | None = None,
     ) -> Any:
         """Send an Onshape API request, preserving Basic Auth across *.onshape.com 307 redirects."""
+        from contextlib import nullcontext
         from urllib.parse import urljoin, urlparse
 
         req_headers = dict(self._headers)
@@ -110,17 +212,21 @@ class OnshapeClient:
         req_params = params
         req_json = json
 
-        with self._client() as client:
+        http_client = self._client()
+        ctx = http_client if http_client is not None else nullcontext(None)
+        with ctx as client:
             for _ in range(6):
-                resp = client.request(
+                resp = self._send_once(
+                    client,
                     method,
                     url,
                     params=req_params,
-                    json=req_json,
+                    json_body=req_json,
                     headers=req_headers,
                 )
-                if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
-                    next_url = urljoin(str(resp.url), resp.headers["location"])
+                location = resp.headers.get("location") or resp.headers.get("Location")
+                if resp.status_code in (301, 302, 303, 307, 308) and location:
+                    next_url = urljoin(str(resp.url), location)
                     host = (urlparse(next_url).hostname or "").lower()
                     if not (host == "onshape.com" or host.endswith(".onshape.com")):
                         req_headers.pop("Authorization", None)
@@ -136,9 +242,9 @@ class OnshapeClient:
                     raise RuntimeError(
                         f"Onshape returned 401 Unauthorized for {resp.url} "
                         f"(access key starts with '{preview}', len={len(self.access_key)}). "
-                        "Check: (1) ONSHAPE_ACCESS_KEY & ONSHAPE_SECRET_KEY in orca_bridge/.env are not swapped or mistyped, "
+                        "Check: (1) ONSHAPE_ACCESS_KEY & ONSHAPE_SECRET_KEY are not swapped or mistyped, "
                         "(2) the key has 'Application can read your documents' permission in https://dev-portal.onshape.com/keys, "
-                        "and (3) onshape.base_url in config.yaml matches your Onshape domain."
+                        "and (3) base_url matches your Onshape domain."
                     )
 
                 if resp.status_code >= 400:
@@ -343,7 +449,9 @@ def decode_fs_value(node: Any) -> Any:
 
 def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
     """Decode evaluateFeatureScript result into {transientId: {orca_key: value}}."""
-    from threemf_compiler import parse_extra_overrides
+    _parse_extra = globals().get("parse_extra_overrides")
+    if _parse_extra is None:
+        from threemf_compiler import parse_extra_overrides as _parse_extra
 
     raw = decode_fs_value(node)
     if not isinstance(raw, dict):
@@ -361,6 +469,6 @@ def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
                     flat[str(k)] = str(v)
             extra_raw = flat.pop("extra_overrides", "")
             if extra_raw.strip():
-                flat.update(parse_extra_overrides(extra_raw))
+                flat.update(_parse_extra(extra_raw))
             cleaned[str(tid)] = flat
     return cleaned
