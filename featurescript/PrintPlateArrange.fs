@@ -2,11 +2,11 @@ FeatureScript 3132;
 import(path : "onshape/std/common.fs", version : "3132.0");
 
 /**
- * PrintPlateArrange (Layer 1 Print Plate View Helper)
- * Orients selected solid bodies flat onto Z = 0 using an optional bottom face, packs
- * multiple parts neatly across your build plate without overlapping, and draws a
- * non-exported wire outline of your printer's bed footprint so you can check plate fit
- * right inside Onshape.
+ * PrintPlateArrange (v1.1 — Multi-Part Independent Bottom Faces)
+ * Orients each selected part independently onto Z = 0 using its own picked bottom face
+ * (select one bottom face per part that needs flipping; any part without a picked face
+ * keeps its current orientation), packs all parts neatly across your build plate, and
+ * draws a non-exported wire outline of your printer bed.
  */
 
 export enum BedPreset
@@ -33,16 +33,11 @@ annotation { "Feature Type Name" : "Print Plate Arrange" }
 export const printPlateArrange = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
     {
-        annotation { "Name" : "Parts to place on plate", "Filter" : EntityType.BODY && BodyType.SOLID }
+        annotation { "Name" : "Parts to arrange", "Filter" : EntityType.BODY && BodyType.SOLID }
         definition.parts is Query;
 
-        annotation { "Name" : "Orient flat by bottom face", "Default" : false }
-        definition.orientByFace is boolean;
-        if (definition.orientByFace)
-        {
-            annotation { "Name" : "Bottom face (maps to -Z)", "Filter" : EntityType.FACE, "MaxNumberOfPicks" : 1 }
-            definition.bottomFace is Query;
-        }
+        annotation { "Name" : "Bottom faces (optional — pick up to 1 per part to flip flat onto Z=0)", "Filter" : EntityType.FACE }
+        definition.bottomFaces is Query;
 
         annotation { "Name" : "Auto-pack parts in XY grid", "Default" : true }
         definition.autoPack is boolean;
@@ -85,32 +80,56 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
             bedD = definition.bedDepth;
         }
 
-        // 1. Optional rotation so the chosen bottom face lies flat against Z = 0 (normal -> -Z)
-        if (definition.orientByFace && !isQueryEmpty(context, definition.bottomFace))
+        // 1. Orient each part independently to its own picked bottom face (normal -> -Z)
+        var orientedBodyIds = {};
+        if (!isQueryEmpty(context, definition.bottomFaces))
         {
-            var facePlane = evFaceTangentPlane(context, {
-                "face" : definition.bottomFace,
-                "parameter" : vector(0.5, 0.5)
-            });
-            var zTarget = vector(0, 0, -1);
-            var xCandidate = facePlane.x - dot(facePlane.x, zTarget) * zTarget;
-            var xTarget = (norm(xCandidate) > 1e-4) ? normalize(xCandidate) : vector(1, 0, 0);
-            var targetCS = coordSystem(facePlane.origin, xTarget, zTarget);
-            var fromCS = coordSystem(facePlane.origin, facePlane.x, facePlane.normal);
-            var rotXform = toWorld(targetCS) * fromWorld(fromCS);
+            var pickedFaces = evaluateQuery(context, definition.bottomFaces);
+            for (var fIdx = 0; fIdx < size(pickedFaces); fIdx += 1)
+            {
+                var face = pickedFaces[fIdx];
+                var ownerBodies = evaluateQuery(context, qOwnerBody(face));
+                if (size(ownerBodies) == 0)
+                {
+                    continue;
+                }
+                var owner = ownerBodies[0];
+                var ownerTid = transientQueriesToStrings([owner])[0];
+                if (orientedBodyIds[ownerTid] == true)
+                {
+                    // Skip duplicate face picks on the same body
+                    continue;
+                }
+                orientedBodyIds[ownerTid] = true;
 
-            opTransform(context, id + "orientParts", {
-                "bodies" : definition.parts,
-                "transform" : rotXform
-            });
+                var facePlane = evFaceTangentPlane(context, {
+                    "face" : face,
+                    "parameter" : vector(0.5, 0.5)
+                });
+                var zTarget = vector(0, 0, -1);
+                var xCandidate = facePlane.x - dot(facePlane.x, zTarget) * zTarget;
+                var xTarget = (norm(xCandidate) > 1e-4) ? normalize(xCandidate) : vector(1, 0, 0);
+                var targetCS = coordSystem(facePlane.origin, xTarget, zTarget);
+                var fromCS = coordSystem(facePlane.origin, facePlane.x, facePlane.normal);
+                var rotXform = toWorld(targetCS) * fromWorld(fromCS);
+
+                opTransform(context, id + ("orientPart" ~ fIdx), {
+                    "bodies" : owner,
+                    "transform" : rotXform
+                });
+            }
         }
 
-        var bodies = evaluateQuery(context, definition.parts);
+        // Combine explicitly selected parts plus any body whose bottom face was picked
+        var allPartsQuery = qUnion([
+            definition.parts,
+            qOwnerBody(definition.bottomFaces)
+        ]);
+        var bodies = evaluateQuery(context, qBodyType(allPartsQuery, BodyType.SOLID));
         var spacing = definition.autoPack ? definition.spacing : 0 * millimeter;
 
         if (definition.autoPack && size(bodies) > 1)
         {
-            // Shelf-pack bodies centered on the bed starting from (-bedW/2, -bedD/2)
             var margin = 5 * millimeter;
             var curX = -bedW / 2 + margin;
             var curY = -bedD / 2 + margin;
@@ -148,21 +167,20 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
         }
         else if (size(bodies) > 0)
         {
-            // Keep relative assembly positions intact; ground & center the group onto Z = 0
-            var groupBB = evBox3d(context, { "topology" : definition.parts, "tight" : true });
+            var groupQuery = qUnion(bodies);
+            var groupBB = evBox3d(context, { "topology" : groupQuery, "tight" : true });
             var cx = (groupBB.minCorner[0] + groupBB.maxCorner[0]) / 2;
             var cy = (groupBB.minCorner[1] + groupBB.maxCorner[1]) / 2;
             var dz = -groupBB.minCorner[2];
             opTransform(context, id + "groundGroup", {
-                "bodies" : definition.parts,
+                "bodies" : groupQuery,
                 "transform" : transform(vector(-cx, -cy, dz))
             });
         }
 
-        // Check bed bounds and report helpful info
         if (size(bodies) > 0)
         {
-            var finalBB = evBox3d(context, { "topology" : definition.parts, "tight" : true });
+            var finalBB = evBox3d(context, { "topology" : qUnion(bodies), "tight" : true });
             var usedX = roundToPrecision((finalBB.maxCorner[0] - finalBB.minCorner[0]) / millimeter, 1);
             var usedY = roundToPrecision((finalBB.maxCorner[1] - finalBB.minCorner[1]) / millimeter, 1);
             var usedZ = roundToPrecision((finalBB.maxCorner[2] - finalBB.minCorner[2]) / millimeter, 1);
@@ -174,11 +192,10 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
             reportFeatureInfo(
                 context,
                 id,
-                status ~ " — Footprint: " ~ usedX ~ " x " ~ usedY ~ " x " ~ usedZ ~ " mm"
+                status ~ " (" ~ size(bodies) ~ " parts) — " ~ usedX ~ " x " ~ usedY ~ " x " ~ usedZ ~ " mm"
             );
         }
 
-        // 2. Draw non-exported build plate wire outline on Z = 0 (ignored by OrcaBridge STL export)
         if (definition.showBedOutline)
         {
             var hx = bedW / 2;
@@ -192,7 +209,6 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
                     vector(-hx, -hy, 0 * millimeter)
                 ]
             });
-            // Front-edge direction tick (points toward front -Y of printer)
             var tick = 8 * millimeter;
             opPolyline(context, id + "bedFrontTick", {
                 "points" : [
