@@ -219,6 +219,7 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             # Verify Milestone 1 probe_orca inspector parses all 3 parts and overrides
             report = inspect_3mf(out_3mf)
             self.assertEqual(report["entry_count"], 6)
+            self.assertEqual(report["root_metadata"].get("OrcaSlicer"), "2.5.3")
             self.assertEqual(report["root_metadata"].get("BambuStudio:3mfVersion"), "1")
             self.assertEqual(len(report["parts"]), 3)
             self.assertEqual(report["parts"][0]["object_id"], "4")

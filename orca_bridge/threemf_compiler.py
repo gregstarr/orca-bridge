@@ -184,18 +184,17 @@ def build_model_settings_xml(
         meta_lines = [
             f'      <metadata key="name" value="{_xml_attr(part.name)}"/>',
             '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
-            f'      <metadata key="source_file" value="{_xml_attr(part.name)}.stl"/>',
-            f'      <metadata key="source_object_id" value="{idx - 1}"/>',
-            '      <metadata key="source_volume_id" value="0"/>',
-            '      <metadata key="source_offset_x" value="0"/>',
-            '      <metadata key="source_offset_y" value="0"/>',
-            '      <metadata key="source_offset_z" value="0"/>',
         ]
+        # OrcaSlicer 2.5.3 writes extruder="0" (inherit) on modifier/blocker parts unless explicitly set
+        if subtype != "normal_part" and "extruder" not in part.orca_config:
+            meta_lines.append('      <metadata key="extruder" value="0"/>')
         for key in ORDERED_ORCA_KEYS:
             if key in part.orca_config and part.orca_config[key] is not None:
                 val = str(part.orca_config[key])
                 meta_lines.append(f'      <metadata key="{key}" value="{_xml_attr(val)}"/>')
-        meta_lines.append(f'      <mesh_stat face_count="{len(part.faces)}" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>')
+        meta_lines.append(
+            '      <mesh_stat edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>'
+        )
 
         part_blocks.append(
             f'    <part id="{idx}" subtype="{_xml_attr(subtype)}">\n'
@@ -204,21 +203,22 @@ def build_model_settings_xml(
         )
 
     cx, cy = plate_center
-    total_faces = sum(len(p.faces) for p in parts)
     return "\n".join(
         [
             '<?xml version="1.0" encoding="UTF-8"?>',
             "<config>",
-            f'  <object id="{assembly_obj_id}">',
+            f'  <object id="{assembly_obj_id}" auto_drop="1">',
             f'    <metadata key="name" value="{_xml_attr(assembly_name)}"/>',
             '    <metadata key="extruder" value="1"/>',
-            f'    <metadata face_count="{total_faces}"/>',
             *part_blocks,
             "  </object>",
             "  <plate>",
             '    <metadata key="plater_id" value="1"/>',
             f'    <metadata key="plater_name" value="{_xml_attr(assembly_name)}"/>',
             '    <metadata key="locked" value="false"/>',
+            '    <metadata key="filament_map_mode" value="Auto For Flush"/>',
+            '    <metadata key="filament_maps" value="1"/>',
+            '    <metadata key="filament_volume_maps" value="0"/>',
             "    <model_instance>",
             f'      <metadata key="object_id" value="{assembly_obj_id}"/>',
             '      <metadata key="instance_id" value="0"/>',
@@ -320,7 +320,8 @@ def compile_orca_3mf(
         [
             '<?xml version="1.0" encoding="UTF-8"?>',
             '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">',
-            '  <metadata name="Application">OrcaSlicer-2.5.3</metadata>',
+            '  <metadata name="Application">BambuStudio-02.08.01.55</metadata>',
+            '  <metadata name="OrcaSlicer">2.5.3</metadata>',
             '  <metadata name="BambuStudio:3mfVersion">1</metadata>',
             f'  <metadata name="Title">{_xml_attr(assembly_name)}</metadata>',
             "  <resources>",
