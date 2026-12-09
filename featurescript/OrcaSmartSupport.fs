@@ -2,7 +2,7 @@ FeatureScript 3132;
 import(path : "onshape/std/common.fs", version : "3132.0");
 
 /**
- * OrcaSmartSupport (Hybrid CAD + Orca Slicer Custom Support Toolkit)
+ * OrcaSmartSupport (Hybrid CAD + Orca Slicer Smart Drum Custom Support)
  *
  * Core Architectural Pattern ("Smart Drum"):
  *  - FeatureScript owns geometric precision:
@@ -10,27 +10,13 @@ import(path : "onshape/std/common.fs", version : "3132.0");
  *      * Extrude-first, edge-aware opOffsetFace (inset from vertical walls, flush/extended on free edges)
  *      * Lower-body obstruction trimming with bottomZGapLayers and floating-island cleanup
  *      * Configurable slatted top contact rails perpendicular to overhang bridge span
- *      * 2-layer bed flange (OUTWARD/INWARD/BOTH), vertical collapse C-slit, self-supporting
- *        plier pull-tab, optional multi-material split interface cap, and conformal support_blocker
+ *      * 2-layer base flange (OUTWARD/INWARD/BOTH), vertical collapse C-slit,
+ *        optional multi-material split interface cap, and conformal support_blocker
  *      * Automatic orca_config attribute tagging + deterministic naming + viewport diagnostics
  *  - Orca Slicer owns internal hollowing & roof leveling via orca_config:
  *      * wall_loops = 1, bottom_shell_layers = 0, top_shell_layers = solidCapLayers,
  *        sparse_infill_pattern = "lightning" (15%), enable_support = "0"
- *
- * Secondary Modes:
- *  - SACRIFICIAL_BRIDGE: 1-layer sacrificial bridge membrane across floating counterbore holes
- *  - ANTI_WOBBLE_FIN: Conformal curved-wall-safe stability buttress with micro tear-tabs
  */
-
-export enum SupportMode
-{
-    annotation { "Name" : "Smart Drum" }
-    SMART_DRUM,
-    annotation { "Name" : "Sacrificial Bridge" }
-    SACRIFICIAL_BRIDGE,
-    annotation { "Name" : "Anti-Wobble Fin" }
-    ANTI_WOBBLE_FIN
-}
 
 export enum FlangeDirection
 {
@@ -106,149 +92,91 @@ const EXTRUDER_BOUNDS = {
     (unitless) : [1, 2, 16]
 } as IntegerBoundSpec;
 
-const FIN_REACH_BOUNDS = {
-    (millimeter) : [4.0, 15.0, 100.0]
-} as LengthBoundSpec;
-
-const FIN_TAB_PITCH_BOUNDS = {
-    (millimeter) : [5.0, 12.0, 50.0]
-} as LengthBoundSpec;
-
-const FIN_THICK_MULT_BOUNDS = {
-    (unitless) : [1, 2, 4]
-} as IntegerBoundSpec;
-
 annotation { "Feature Type Name" : "Orca Smart Support" }
 export const orcaSmartSupport = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
     {
-        annotation { "Name" : "Support Mode", "Default" : SupportMode.SMART_DRUM, "UIHint" : UIHint.HORIZONTAL_ENUM }
-        definition.supportMode is SupportMode;
+        annotation { "Name" : "Overhang faces (horizontal -Z)", "Filter" : EntityType.FACE }
+        definition.overhangFaces is Query;
 
-        // ----- Mode-specific primary selection -----
-        if (definition.supportMode == SupportMode.SMART_DRUM)
+        annotation { "Name" : "XY clearance from vertical walls" }
+        isLength(definition.xyClearance, XY_CLEARANCE_BOUNDS);
+
+        annotation { "Name" : "Top Z gap (layers)" }
+        isInteger(definition.topZGapLayers, GAP_LAYERS_BOUNDS);
+
+        annotation { "Name" : "Bottom Z gap above obstructions (layers)" }
+        isInteger(definition.bottomZGapLayers, GAP_LAYERS_BOUNDS);
+
+        annotation { "Name" : "Free outer edge offset" }
+        isLength(definition.freeEdgeOffset, FREE_EDGE_BOUNDS);
+
+        annotation { "Name" : "Auto-merge coplanar faces", "Default" : true }
+        definition.autoMergeCoplanar is boolean;
+
+        // ----- Smart Drum Options -----
+        annotation { "Name" : "Solid cap layers (top_shell_layers)" }
+        isInteger(definition.solidCapLayers, CAP_LAYERS_BOUNDS);
+
+        annotation { "Name" : "Enable slatted top contact rails", "Default" : true }
+        definition.enableSlattedTop is boolean;
+        if (definition.enableSlattedTop)
         {
-            annotation { "Name" : "Overhang faces (horizontal -Z)", "Filter" : EntityType.FACE }
-            definition.overhangFaces is Query;
-        }
-        else if (definition.supportMode == SupportMode.SACRIFICIAL_BRIDGE)
-        {
-            annotation { "Name" : "Floating hole edges (counterbore openings)", "Filter" : EntityType.EDGE }
-            definition.bridgeEdges is Query;
+            annotation { "Name" : "Rail height (layers)" }
+            isInteger(definition.railLayers, RAIL_LAYERS_BOUNDS);
 
-            annotation { "Name" : "Merge sacrificial bridge into part", "Default" : true }
-            definition.mergeBridgeIntoPart is boolean;
-        }
-        else
-        {
-            annotation { "Name" : "Side wall faces to brace", "Filter" : EntityType.FACE }
-            definition.finWallFaces is Query;
+            annotation { "Name" : "Rail width" }
+            isLength(definition.railWidth, RAIL_W_BOUNDS);
 
-            annotation { "Name" : "Optional contact point(s) on wall", "Filter" : EntityType.VERTEX || BodyType.MATE_CONNECTOR }
-            definition.finAnchor is Query;
+            annotation { "Name" : "Rail center-to-center pitch" }
+            isLength(definition.railPitch, RAIL_PITCH_BOUNDS);
 
-            annotation { "Name" : "Flip outward direction", "Default" : false }
-            definition.finFlipOutward is boolean;
+            annotation { "Name" : "Rail reference edge (rails run perpendicular)", "Filter" : EntityType.EDGE, "MaxNumberOfPicks" : 1 }
+            definition.railDirectionEdge is Query;
 
-            annotation { "Name" : "Base reach on bed" }
-            isLength(definition.finReach, FIN_REACH_BOUNDS);
-
-            annotation { "Name" : "Fin thickness (x line width)" }
-            isInteger(definition.finLineMultiple, FIN_THICK_MULT_BOUNDS);
-
-            annotation { "Name" : "Tear-tab Z spacing" }
-            isLength(definition.finTabPitch, FIN_TAB_PITCH_BOUNDS);
-        }
-
-        if (definition.supportMode == SupportMode.SMART_DRUM || definition.supportMode == SupportMode.ANTI_WOBBLE_FIN)
-        {
-            annotation { "Name" : "XY clearance from vertical walls" }
-            isLength(definition.xyClearance, XY_CLEARANCE_BOUNDS);
-
-            annotation { "Name" : "Enable 2-layer base flange", "Default" : true }
-            definition.enableBaseFlange is boolean;
-            if (definition.enableBaseFlange)
-            {
-                if (definition.supportMode == SupportMode.SMART_DRUM)
-                {
-                    annotation { "Name" : "Base flange direction", "Default" : FlangeDirection.OUTWARD }
-                    definition.flangeDirection is FlangeDirection;
-                }
-                annotation { "Name" : "Base flange width" }
-                isLength(definition.flangeWidth, FLANGE_W_BOUNDS);
-            }
+            annotation { "Name" : "Fallback rail angle" }
+            isAngle(definition.railAngle, RAIL_ANGLE_BOUNDS);
         }
 
-        if (definition.supportMode == SupportMode.SMART_DRUM)
+        annotation { "Name" : "Enable 2-layer base flange", "Default" : true }
+        definition.enableBaseFlange is boolean;
+        if (definition.enableBaseFlange)
         {
-            annotation { "Name" : "Top Z gap (layers)" }
-            isInteger(definition.topZGapLayers, GAP_LAYERS_BOUNDS);
+            annotation { "Name" : "Base flange direction", "Default" : FlangeDirection.OUTWARD }
+            definition.flangeDirection is FlangeDirection;
 
-            annotation { "Name" : "Bottom Z gap above obstructions (layers)" }
-            isInteger(definition.bottomZGapLayers, GAP_LAYERS_BOUNDS);
-
-            annotation { "Name" : "Free outer edge offset" }
-            isLength(definition.freeEdgeOffset, FREE_EDGE_BOUNDS);
-
-            annotation { "Name" : "Auto-merge coplanar faces", "Default" : true }
-            definition.autoMergeCoplanar is boolean;
-
-            // ----- Smart Drum Options -----
-            annotation { "Name" : "Solid cap layers (top_shell_layers)" }
-            isInteger(definition.solidCapLayers, CAP_LAYERS_BOUNDS);
-
-            annotation { "Name" : "Enable slatted top contact rails", "Default" : true }
-            definition.enableSlattedTop is boolean;
-            if (definition.enableSlattedTop)
-            {
-                annotation { "Name" : "Rail height (layers)" }
-                isInteger(definition.railLayers, RAIL_LAYERS_BOUNDS);
-
-                annotation { "Name" : "Rail width" }
-                isLength(definition.railWidth, RAIL_W_BOUNDS);
-
-                annotation { "Name" : "Rail center-to-center pitch" }
-                isLength(definition.railPitch, RAIL_PITCH_BOUNDS);
-
-                annotation { "Name" : "Rail reference edge (rails run perpendicular)", "Filter" : EntityType.EDGE, "MaxNumberOfPicks" : 1 }
-                definition.railDirectionEdge is Query;
-
-                annotation { "Name" : "Fallback rail angle" }
-                isAngle(definition.railAngle, RAIL_ANGLE_BOUNDS);
-            }
-
-            annotation { "Name" : "Enable vertical collapse C-slit", "Default" : false }
-            definition.enableCollapseSlit is boolean;
-            if (definition.enableCollapseSlit)
-            {
-                annotation { "Name" : "C-slit width" }
-                isLength(definition.slitWidth, SLIT_W_BOUNDS);
-
-                annotation { "Name" : "Optional slit location (vertex or mate connector)", "Filter" : EntityType.VERTEX || BodyType.MATE_CONNECTOR, "MaxNumberOfPicks" : 1 }
-                definition.slitLocation is Query;
-            }
-
-            annotation { "Name" : "Enable self-supporting plier pull-tab", "Default" : false }
-            definition.enablePullTab is boolean;
-
-            annotation { "Name" : "Split multi-material interface cap (0-gap)", "Default" : false }
-            definition.splitInterfaceCap is boolean;
-            if (definition.splitInterfaceCap)
-            {
-                annotation { "Name" : "Interface cap extruder slot" }
-                isInteger(definition.interfaceExtruder, EXTRUDER_BOUNDS);
-            }
-
-            // ----- Orca Slicer Bridge Settings -----
-            annotation { "Name" : "Wall loops" }
-            isInteger(definition.wallLoops, WALL_LOOPS_BOUNDS);
-
-            annotation { "Name" : "Lightning infill density (%)" }
-            isInteger(definition.infillDensity, INFILL_PCT_BOUNDS);
-
-            annotation { "Name" : "Generate companion support_blocker", "Default" : false }
-            definition.generateSupportBlocker is boolean;
+            annotation { "Name" : "Base flange width" }
+            isLength(definition.flangeWidth, FLANGE_W_BOUNDS);
         }
+
+        annotation { "Name" : "Enable vertical collapse C-slit", "Default" : false }
+        definition.enableCollapseSlit is boolean;
+        if (definition.enableCollapseSlit)
+        {
+            annotation { "Name" : "C-slit width" }
+            isLength(definition.slitWidth, SLIT_W_BOUNDS);
+
+            annotation { "Name" : "Optional slit location (vertex or mate connector)", "Filter" : EntityType.VERTEX || BodyType.MATE_CONNECTOR, "MaxNumberOfPicks" : 1 }
+            definition.slitLocation is Query;
+        }
+
+        annotation { "Name" : "Split multi-material interface cap (0-gap)", "Default" : false }
+        definition.splitInterfaceCap is boolean;
+        if (definition.splitInterfaceCap)
+        {
+            annotation { "Name" : "Interface cap extruder slot" }
+            isInteger(definition.interfaceExtruder, EXTRUDER_BOUNDS);
+        }
+
+        // ----- Orca Slicer Bridge Settings -----
+        annotation { "Name" : "Wall loops" }
+        isInteger(definition.wallLoops, WALL_LOOPS_BOUNDS);
+
+        annotation { "Name" : "Lightning infill density (%)" }
+        isInteger(definition.infillDensity, INFILL_PCT_BOUNDS);
+
+        annotation { "Name" : "Generate companion support_blocker", "Default" : false }
+        definition.generateSupportBlocker is boolean;
 
         // ----- Foldable Shared Build Plate & Slicer Grid Settings -----
         annotation { "Group Name" : "Build plate & slicer grid", "Collapsed By Default" : true }
@@ -285,18 +213,7 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
         // Snapshot non-support solid bodies BEFORE creating any new geometry
         var existingNonSupports = collectNonSupportBodies(context);
 
-        if (definition.supportMode == SupportMode.SMART_DRUM)
-        {
-            buildSmartDrum(context, id, definition, bedCS, existingNonSupports);
-        }
-        else if (definition.supportMode == SupportMode.SACRIFICIAL_BRIDGE)
-        {
-            buildSacrificialBridge(context, id, definition, bedCS);
-        }
-        else
-        {
-            buildAntiWobbleFin(context, id, definition, bedCS, existingNonSupports);
-        }
+        buildSmartDrum(context, id, definition, bedCS, existingNonSupports);
     });
 
 
@@ -1449,11 +1366,11 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
         }
 
-        // STEP 5A: Pick best free-edge vertical wall on drum for C-slit and/or Plier Pull-Tab
+        // STEP 5A: Prepare vertical wall reference for optional collapse C-slit
         var flangeH = flh + lh;
         var minWallH = flangeH;
         supportQ = qBodyType(prismQ, BodyType.SOLID);
-        var chosenWall = pickBestFreeVerticalWall(context, supportQ, bedCS, allNonSupportQ, minWallH);
+        var chosenWall = definition.enableCollapseSlit ? pickBestFreeVerticalWall(context, supportQ, bedCS, allNonSupportQ, minWallH) : undefined;
 
         // STEP 5B: 2-Layer Base Flange at drum bottom (works on Z = 0 build plate AND elevated horizontal shelves)
         var extraFlangeBodies = [];
@@ -1862,74 +1779,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
         }
 
-        // STEP 5D: Self-Supporting Plier Pull-Tab (45-deg chamfered underside so it prints cleanly)
-        if (definition.enablePullTab && chosenWall != undefined)
-        {
-            var tabH = max(2.2 * millimeter, 6 * lh);
-            var tabLen = 5.0 * millimeter;
-            var tabW = 6.0 * millimeter;
-            var zTabMax = zSupportTop - definition.solidCapLayers * lh - 1.0 * millimeter;
-            var zTabBot = max(minWallH + 1.0 * millimeter, min(zTabMax - tabH - tabLen, zSupportTop * 0.35));
-            if (zTabBot + tabH + tabLen <= zSupportTop - lh)
-            {
-                var outDir = chosenWall.outDir;
-                // Right-handed frame: cross(tabNormal, outDir) = +bedCS.zAxis so sketch Y points upward
-                var tabNormal = normalize(cross(outDir, bedCS.zAxis));
-                var shiftAlong = definition.enableCollapseSlit ? (definition.slitWidth / 2 + tabW / 2 + 1.5 * millimeter) : 0 * millimeter;
-                var tabOrigin = chosenWall.point
-                    - bedCS.zAxis * (pointZInCS(chosenWall.point, bedCS) - zTabBot)
-                    + tabNormal * (shiftAlong - tabW / 2);
-
-                var tabPlane = plane(tabOrigin, tabNormal, outDir);
-                var tabSkId = gid + "tabSk";
-                var tsk = newSketchOnPlane(context, tabSkId, {
-                    "sketchPlane" : tabPlane
-                });
-                // 45-deg self-supporting triangular gusset underside + 5 mm plier grip block
-                var pts = [
-                    vector(-1.2 * millimeter, 0 * millimeter),
-                    vector(0 * millimeter, 0 * millimeter),
-                    vector(tabLen, tabLen),
-                    vector(tabLen, tabLen + tabH),
-                    vector(-1.2 * millimeter, tabLen + tabH),
-                    vector(-1.2 * millimeter, 0 * millimeter)
-                ];
-                skPolyline(tsk, "tabPoly", { "points" : pts });
-                skSolve(tsk);
-
-                var tabExtId = gid + "tabExt";
-                opExtrude(context, tabExtId, {
-                    "entities" : qSketchRegion(tabSkId),
-                    "direction" : tabNormal,
-                    "endBound" : BoundingType.BLIND,
-                    "endDepth" : tabW
-                });
-                opDeleteBodies(context, gid + "tabSkDel", {
-                    "entities" : qCreatedBy(tabSkId, EntityType.BODY)
-                });
-                var tabBody = qCreatedBy(tabExtId, EntityType.BODY);
-                if (!isQueryEmpty(context, allNonSupportQ))
-                {
-                    try silent
-                    {
-                        opBoolean(context, gid + "tabClear", {
-                            "targets" : tabBody,
-                            "tools" : allNonSupportQ,
-                            "operationType" : BooleanOperationType.SUBTRACTION,
-                            "keepTools" : true
-                        });
-                    }
-                }
-                try silent
-                {
-                    opBoolean(context, gid + "tabUnion", {
-                        "tools" : qUnion([supportQ, tabBody]),
-                        "operationType" : BooleanOperationType.UNION
-                    });
-                }
-            }
-        }
-
         // Tag any non-overlapping INWARD / BOTH 2-layer solid base flange rings
         if (size(extraFlangeBodies) > 0)
         {
@@ -2047,541 +1896,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
 
             tagSupportBody(context, bodyQ, "smart_drum", drumCfg, "SUP_Drum_" ~ drumCounter, drumColor);
         }
-    }
-}
-
-
-// =============================================================================
-// MODE 2: SACRIFICIAL BRIDGE (1-Layer Counterbore / Floating Hole Plug)
-// =============================================================================
-
-function buildSacrificialBridge(context is Context, id is Id, definition is map, bedCS is CoordSystem)
-{
-    var edges = evaluateQuery(context, definition.bridgeEdges);
-    if (size(edges) == 0)
-    {
-        throw regenError("Select one or more closed hole edges (e.g. a counterbore through-hole edge).", ["bridgeEdges"]);
-    }
-
-    var lh = definition.layerHeight;
-    var bridgeColor = color(1.0, 0.55, 0.0, 0.45);
-    var createdCount = 0;
-
-    for (var i = 0; i < size(edges); i += 1)
-    {
-        var edge = edges[i];
-        var owner = qOwnerBody(edge);
-        var ebb = evBox3d(context, { "topology" : edge, "tight" : true, "cSys" : bedCS });
-
-        if (ebb.maxCorner[2] - ebb.minCorner[2] > 0.05 * millimeter)
-        {
-            reportFeatureWarning(context, id, "Skipped non-horizontal edge #" ~ (i + 1) ~ " (must lie on a horizontal plane in bed frame).");
-            continue;
-        }
-
-        var zPlane = (ebb.minCorner[2] + ebb.maxCorner[2]) / 2;
-        var skId = id + ("brSk_" ~ i);
-        var bPlane = plane(bedCS.origin + bedCS.zAxis * zPlane, bedCS.zAxis, bedCS.xAxis);
-        var sk = newSketchOnPlane(context, skId, {
-            "sketchPlane" : bPlane
-        });
-
-        var drewShape = false;
-        try silent
-        {
-            var curveDef = evCurveDefinition(context, { "edge" : edge });
-            if (curveDef is Circle)
-            {
-                var cLocal = worldToPlane(bPlane, curveDef.coordSystem.origin);
-                skCircle(sk, "holeCirc", {
-                    "center" : cLocal,
-                    "radius" : curveDef.radius + 0.15 * millimeter
-                });
-                drewShape = true;
-            }
-        }
-        if (!drewShape)
-        {
-            var cx = (ebb.minCorner[0] + ebb.maxCorner[0]) / 2;
-            var cy = (ebb.minCorner[1] + ebb.maxCorner[1]) / 2;
-            var rx = (ebb.maxCorner[0] - ebb.minCorner[0]) / 2;
-            var ry = (ebb.maxCorner[1] - ebb.minCorner[1]) / 2;
-            if (rx < 0.2 * millimeter || ry < 0.2 * millimeter)
-            {
-                skSolve(sk);
-                opDeleteBodies(context, id + ("brSkEmpty_" ~ i), {
-                    "entities" : qCreatedBy(skId, EntityType.BODY)
-                });
-                continue;
-            }
-            if (abs(rx - ry) < 0.05 * millimeter)
-            {
-                skCircle(sk, "fbCirc", {
-                    "center" : vector(cx, cy),
-                    "radius" : rx + 0.15 * millimeter
-                });
-            }
-            else
-            {
-                skRectangle(sk, "fbRect", {
-                    "firstCorner" : vector(ebb.minCorner[0] - 0.15 * millimeter, ebb.minCorner[1] - 0.15 * millimeter),
-                    "secondCorner" : vector(ebb.maxCorner[0] + 0.15 * millimeter, ebb.maxCorner[1] + 0.15 * millimeter)
-                });
-            }
-        }
-        skSolve(sk);
-
-        var regionQ = qSketchRegion(skId);
-        if (isQueryEmpty(context, regionQ))
-        {
-            opDeleteBodies(context, id + ("brSkFail_" ~ i), {
-                "entities" : qCreatedBy(skId, EntityType.BODY)
-            });
-            continue;
-        }
-
-        var extId = id + ("brExt_" ~ i);
-        opExtrude(context, extId, {
-            "entities" : regionQ,
-            "direction" : bedCS.zAxis,
-            "endBound" : BoundingType.BLIND,
-            "endDepth" : lh
-        });
-        opDeleteBodies(context, id + ("brSkDel_" ~ i), {
-            "entities" : qCreatedBy(skId, EntityType.BODY)
-        });
-
-        var plugBody = qCreatedBy(extId, EntityType.BODY);
-        createdCount += 1;
-
-        if (definition.mergeBridgeIntoPart && !isQueryEmpty(context, owner))
-        {
-            try silent
-            {
-                opBoolean(context, id + ("brUnion_" ~ i), {
-                    "tools" : qUnion([owner, plugBody]),
-                    "operationType" : BooleanOperationType.UNION
-                });
-            }
-        }
-        else
-        {
-            var bridgeCfg = {
-                "subtype" : "normal_part",
-                "wall_loops" : "1",
-                "bottom_shell_layers" : "1",
-                "top_shell_layers" : "1",
-                "sparse_infill_density" : "100%",
-                "enable_support" : "0",
-                "orca_support_role" : "sacrificial_bridge"
-            };
-            tagSupportBody(context, plugBody, "sacrificial_bridge", bridgeCfg, "SUP_Bridge_" ~ createdCount, bridgeColor);
-        }
-    }
-
-    if (createdCount == 0)
-    {
-        reportFeatureWarning(context, id, "No sacrificial bridge created. Pick a closed horizontal circular or rectangular hole edge.");
-    }
-}
-
-
-// =============================================================================
-// MODE 3: ANTI-WOBBLE FIN (Curved-Wall-Safe Side Stability Buttress)
-// =============================================================================
-
-function buildAntiWobbleFin(context is Context, id is Id, definition is map, bedCS is CoordSystem, existingNonSupports is array)
-{
-    var faces = evaluateQuery(context, definition.finWallFaces);
-    if (size(faces) == 0)
-    {
-        throw regenError("Select one or more vertical or curved side wall faces to brace.", ["finWallFaces"]);
-    }
-
-    var lh = definition.layerHeight;
-    var flh = definition.firstLayerHeight;
-    var lw = definition.lineWidth;
-    var finT = lw * definition.finLineMultiple;
-    var finColor = color(1.0, 0.55, 0.0, 0.45);
-    var anchorQueries = evaluateQuery(context, definition.finAnchor);
-    var finCounter = 0;
-
-    for (var i = 0; i < size(faces); i += 1)
-    {
-        var face = faces[i];
-        var owner = qOwnerBody(face);
-        var fbb = evBox3d(context, { "topology" : face, "tight" : true, "cSys" : bedCS });
-
-        var zTop = fbb.maxCorner[2] - 1.5 * millimeter;
-        if (zTop <= flh + lh * 2)
-        {
-            zTop = fbb.maxCorner[2];
-        }
-        if (zTop <= flh + lh * 2)
-        {
-            reportFeatureWarning(context, id, "Skipped side wall face #" ~ (i + 1) ~ " (too short for an anti-wobble fin).");
-            continue;
-        }
-
-        // Analytical surface detection so cylindrical faces work cleanly at any angle or contact point
-        var midPlane = evFaceTangentPlane(context, { "face" : face, "parameter" : vector(0.5, 0.5) });
-        var surfDef = undefined;
-        try silent
-        {
-            surfDef = evSurfaceDefinition(context, { "face" : face });
-        }
-        var isCyl = (surfDef != undefined && surfDef is Cylinder);
-        var cylSign = 1;
-        var cylRad = 10.0 * millimeter;
-        if (isCyl)
-        {
-            cylRad = surfDef.radius;
-            var cOrg = surfDef.coordSystem.origin;
-            var cAxis = normalize(surfDef.coordSystem.zAxis);
-            var midV = (midPlane.origin - cOrg) - cAxis * dot(midPlane.origin - cOrg, cAxis);
-            if (norm(midV) > 1e-4 * millimeter)
-            {
-                cylSign = (dot(midPlane.normal, midV) >= 0) ? 1 : -1;
-            }
-        }
-
-        // Build list of (contactPt, rawNormal) targets — 1 per anchor if provided, else 1 at face midpoint
-        var targets = [];
-        if (size(anchorQueries) > 0)
-        {
-            for (var aIdx = 0; aIdx < size(anchorQueries); aIdx += 1)
-            {
-                var aq = anchorQueries[aIdx];
-                var pt = evaluatePointQuery(context, aq);
-                if (pt == undefined)
-                {
-                    continue;
-                }
-                var mc = undefined;
-                try silent
-                {
-                    mc = evMateConnector(context, { "mateConnector" : aq });
-                }
-
-                if (isCyl)
-                {
-                    var cOrg = surfDef.coordSystem.origin;
-                    var cAxis = normalize(surfDef.coordSystem.zAxis);
-                    var rel = pt - cOrg;
-                    var axial = cAxis * dot(rel, cAxis);
-                    var vRad = rel - axial;
-                    var radDir = undefined;
-                    if (norm(vRad) > 1e-4 * millimeter)
-                    {
-                        radDir = normalize(vRad);
-                    }
-                    else if (mc != undefined)
-                    {
-                        // Mate connector sits on the cylinder center axis — use its X axis as radial direction
-                        var mcX = mc.xAxis - cAxis * dot(mc.xAxis, cAxis);
-                        if (norm(mcX) > 1e-4)
-                        {
-                            radDir = normalize(mcX);
-                        }
-                    }
-                    if (radDir == undefined)
-                    {
-                        var midV = (midPlane.origin - cOrg) - cAxis * dot(midPlane.origin - cOrg, cAxis);
-                        radDir = (norm(midV) > 1e-4 * millimeter) ? normalize(midV) : bedCS.xAxis;
-                    }
-                    var onCylPt = cOrg + axial + radDir * cylRad;
-                    targets = append(targets, {
-                        "point" : onCylPt,
-                        "normal" : radDir * cylSign
-                    });
-                }
-                else
-                {
-                    var hitPt = midPlane.origin;
-                    var hitNorm = midPlane.normal;
-                    try silent
-                    {
-                        var dRes = evDistance(context, { "side0" : pt, "side1" : face });
-                        hitPt = dRes.sides[1].point;
-                        if (dRes.sides[1].parameter is Vector)
-                        {
-                            var tp = evFaceTangentPlane(context, { "face" : face, "parameter" : dRes.sides[1].parameter });
-                            hitPt = tp.origin;
-                            hitNorm = tp.normal;
-                        }
-                    }
-                    targets = append(targets, {
-                        "point" : hitPt,
-                        "normal" : hitNorm
-                    });
-                }
-            }
-        }
-        else
-        {
-            var defPt = midPlane.origin;
-            var defNorm = midPlane.normal;
-            // Handle horizontal cylinder whose UV midpoint normal points straight +Z / -Z
-            if (isCyl)
-            {
-                var nTest = defNorm - bedCS.zAxis * dot(defNorm, bedCS.zAxis);
-                if (norm(nTest) < 0.15)
-                {
-                    var cOrg = surfDef.coordSystem.origin;
-                    var cAxis = normalize(surfDef.coordSystem.zAxis);
-                    var perpXY = cross(cAxis, bedCS.zAxis);
-                    if (norm(perpXY) > 1e-4)
-                    {
-                        var radDir = normalize(perpXY);
-                        var axial = cAxis * dot(midPlane.origin - cOrg, cAxis);
-                        defPt = cOrg + axial + radDir * cylRad;
-                        defNorm = radDir * cylSign;
-                    }
-                }
-            }
-            targets = append(targets, {
-                "point" : defPt,
-                "normal" : defNorm
-            });
-        }
-
-        for (var tIdx = 0; tIdx < size(targets); tIdx += 1)
-        {
-            var tid = id + ("fin_" ~ i ~ "_" ~ tIdx);
-            var tgt = targets[tIdx];
-            var nHoriz = tgt.normal - bedCS.zAxis * dot(tgt.normal, bedCS.zAxis);
-            if (norm(nHoriz) < 1e-4)
-            {
-                reportFeatureWarning(context, id, "Skipped contact target with purely vertical normal.");
-                continue;
-            }
-            var outDir = normalize(nHoriz);
-            if (definition.finFlipOutward)
-            {
-                outDir = -outDir;
-            }
-            // Right-handed frame where local X = outDir, local Y = +bedCS.zAxis, normal = cross(outDir, +Z)
-            var sideDir = normalize(cross(outDir, bedCS.zAxis));
-
-            var reach = definition.finReach;
-            var xyGap = definition.xyClearance;
-            var basePt = tgt.point - bedCS.zAxis * pointZInCS(tgt.point, bedCS);
-            var finPlane = plane(basePt - sideDir * (finT / 2), sideDir, outDir);
-
-            // Shallow inward reach so we conform cleanly to curved walls without stabbing through cylinders/pipes
-            var inwardReach = isCyl ? max(1.2 * millimeter, min(3.5 * millimeter, cylRad * 0.45)) : 3.5 * millimeter;
-            var tipDepth = max(2.0 * millimeter, finT * 2);
-            var footLip = min(1.6 * millimeter, zTop * 0.25);
-
-            var skId = tid + "sk";
-            var sk = newSketchOnPlane(context, skId, { "sketchPlane" : finPlane });
-            var pts = [
-                vector(-inwardReach, 0 * millimeter),
-                vector(reach, 0 * millimeter),
-                vector(reach, footLip),
-                vector(xyGap + tipDepth, zTop),
-                vector(-inwardReach, zTop),
-                vector(-inwardReach, 0 * millimeter)
-            ];
-            skPolyline(sk, "finPoly", { "points" : pts });
-            skSolve(sk);
-
-            var extId = tid + "ext";
-            opExtrude(context, extId, {
-                "entities" : qSketchRegion(skId),
-                "direction" : sideDir,
-                "endBound" : BoundingType.BLIND,
-                "endDepth" : finT
-            });
-            opDeleteBodies(context, tid + "skDel", {
-                "entities" : qCreatedBy(skId, EntityType.BODY)
-            });
-            var finBody = qCreatedBy(extId, EntityType.BODY);
-
-            // Conformally subtract owner + outward-shifted owner copy so fin hugs curved/cylindrical walls with exact xyGap
-            if (!isQueryEmpty(context, owner))
-            {
-                try silent
-                {
-                    opBoolean(context, tid + "trim0", {
-                        "targets" : finBody,
-                        "tools" : owner,
-                        "operationType" : BooleanOperationType.SUBTRACTION,
-                        "keepTools" : true
-                    });
-                }
-                if (xyGap > 1e-4 * millimeter)
-                {
-                    try silent
-                    {
-                        var gPatId = tid + "gapPat";
-                        opPattern(context, gPatId, {
-                            "entities" : owner,
-                            "transforms" : [transform(outDir * xyGap)],
-                            "instanceNames" : ["g"]
-                        });
-                        opBoolean(context, tid + "trimG", {
-                            "targets" : finBody,
-                            "tools" : qCreatedBy(gPatId, EntityType.BODY),
-                            "operationType" : BooleanOperationType.SUBTRACTION,
-                            "keepTools" : false
-                        });
-                    }
-                }
-
-                // Discard only stray inward slivers behind the wall (safe even if a base collar trims outer reach)
-                var finCS = coordSystem(basePt, outDir, bedCS.zAxis);
-                var pieces = evaluateQuery(context, qBodyType(finBody, BodyType.SOLID));
-                for (var pI = 0; pI < size(pieces); pI += 1)
-                {
-                    var pbb = evBox3d(context, { "topology" : pieces[pI], "tight" : true, "cSys" : finCS });
-                    if (pbb.maxCorner[0] <= xyGap + 0.4 * millimeter)
-                    {
-                        try silent
-                        {
-                            opDeleteBodies(context, tid + ("delIn_" ~ pI), {
-                                "entities" : pieces[pI]
-                            });
-                        }
-                    }
-                }
-            }
-
-            finBody = qBodyType(finBody, BodyType.SOLID);
-            if (isQueryEmpty(context, finBody))
-            {
-                continue;
-            }
-
-            // Conformal snap-off micro tear-tabs spaced every finTabPitch in Z (always at least 1 near top)
-            var tabH = max(0.40 * millimeter, 2 * lh);
-            var tabZs = [];
-            var zTab = definition.finTabPitch;
-            while (zTab < zTop - 1.0 * millimeter && size(tabZs) < 25)
-            {
-                tabZs = append(tabZs, zTab);
-                zTab += definition.finTabPitch;
-            }
-            if (size(tabZs) == 0 && zTop > flh + lh * 4)
-            {
-                tabZs = [zTop - max(1.5 * millimeter, 3 * lh)];
-            }
-
-            for (var tabIdx = 0; tabIdx < size(tabZs); tabIdx += 1)
-            {
-                try silent
-                {
-                    var tSkId = tid + ("tabSk_" ~ tabIdx);
-                    var tsk = newSketchOnPlane(context, tSkId, { "sketchPlane" : finPlane });
-                    skRectangle(tsk, "tRect", {
-                        "firstCorner" : vector(-inwardReach, tabZs[tabIdx]),
-                        "secondCorner" : vector(xyGap + tipDepth * 0.85, tabZs[tabIdx] + tabH)
-                    });
-                    skSolve(tsk);
-                    var tExtId = tid + ("tabExt_" ~ tabIdx);
-                    opExtrude(context, tExtId, {
-                        "entities" : qSketchRegion(tSkId),
-                        "direction" : sideDir,
-                        "endBound" : BoundingType.BLIND,
-                        "endDepth" : finT
-                    });
-                    opDeleteBodies(context, tid + ("tabSkDel_" ~ tabIdx), {
-                        "entities" : qCreatedBy(tSkId, EntityType.BODY)
-                    });
-                    var tabQ = qCreatedBy(tExtId, EntityType.BODY);
-                    if (!isQueryEmpty(context, owner))
-                    {
-                        opBoolean(context, tid + ("tabSub_" ~ tabIdx), {
-                            "targets" : tabQ,
-                            "tools" : owner,
-                            "operationType" : BooleanOperationType.SUBTRACTION,
-                            "keepTools" : true
-                        });
-                    }
-                    var tabPieces = evaluateQuery(context, qBodyType(tabQ, BodyType.SOLID));
-                    for (var tpI = 0; tpI < size(tabPieces); tpI += 1)
-                    {
-                        var dTab = evDistance(context, { "side0" : tabPieces[tpI], "side1" : finBody }).distance;
-                        if (dTab > 0.05 * millimeter)
-                        {
-                            opDeleteBodies(context, tid + ("tabDelFar_" ~ tabIdx ~ "_" ~ tpI), {
-                                "entities" : tabPieces[tpI]
-                            });
-                        }
-                    }
-                    var goodTabs = qBodyType(tabQ, BodyType.SOLID);
-                    if (!isQueryEmpty(context, goodTabs))
-                    {
-                        opBoolean(context, tid + ("tabUnion_" ~ tabIdx), {
-                            "tools" : qUnion([finBody, goodTabs]),
-                            "operationType" : BooleanOperationType.UNION
-                        });
-                    }
-                }
-            }
-
-            // Optional 2-layer bed adhesion foot
-            if (definition.enableBaseFlange)
-            {
-                var flangeH = flh + lh;
-                var fSkId = tid + "footSk";
-                var footPlane = plane(basePt, bedCS.zAxis, outDir);
-                var fsk = newSketchOnPlane(context, fSkId, { "sketchPlane" : footPlane });
-                var halfFoot = definition.flangeWidth + finT / 2;
-                skRectangle(fsk, "footRect", {
-                    "firstCorner" : vector(xyGap + 0.2 * millimeter, -halfFoot),
-                    "secondCorner" : vector(reach, halfFoot)
-                });
-                skSolve(fsk);
-                var fExtId = tid + "footExt";
-                opExtrude(context, fExtId, {
-                    "entities" : qSketchRegion(fSkId),
-                    "direction" : bedCS.zAxis,
-                    "endBound" : BoundingType.BLIND,
-                    "endDepth" : flangeH
-                });
-                opDeleteBodies(context, tid + "footSkDel", {
-                    "entities" : qCreatedBy(fSkId, EntityType.BODY)
-                });
-                var footQ = qCreatedBy(fExtId, EntityType.BODY);
-                if (!isQueryEmpty(context, owner))
-                {
-                    try silent
-                    {
-                        opBoolean(context, tid + "footClear", {
-                            "targets" : footQ,
-                            "tools" : owner,
-                            "operationType" : BooleanOperationType.SUBTRACTION,
-                            "keepTools" : true
-                        });
-                    }
-                }
-                try silent
-                {
-                    opBoolean(context, tid + "footUnion", {
-                        "tools" : qUnion([finBody, footQ]),
-                        "operationType" : BooleanOperationType.UNION
-                    });
-                }
-            }
-
-            finCounter += 1;
-            var finCfg = {
-                "subtype" : "normal_part",
-                "wall_loops" : toString(round(definition.finLineMultiple)),
-                "bottom_shell_layers" : "2",
-                "top_shell_layers" : "2",
-                "sparse_infill_density" : "0%",
-                "enable_support" : "0",
-                "orca_support_role" : "anti_wobble_fin"
-            };
-            tagSupportBody(context, qBodyType(finBody, BodyType.SOLID), "anti_wobble_fin", finCfg, "SUP_Fin_" ~ finCounter, finColor);
-        }
-    }
-
-    if (finCounter == 0)
-    {
-        reportFeatureWarning(context, id, "No anti-wobble fin could be generated. Check Flip outward direction or wall height.");
     }
 }
 
