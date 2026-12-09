@@ -186,6 +186,12 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
         annotation { "Name" : "Line width" }
         isLength(definition.lineWidth, LINE_W_BOUNDS);
 
+        if (definition.supportMode == SupportMode.SMART_DRUM || definition.supportMode == SupportMode.ANTI_WOBBLE_FIN)
+        {
+            annotation { "Name" : "XY clearance from vertical walls" }
+            isLength(definition.xyClearance, XY_CLEARANCE_BOUNDS);
+        }
+
         if (definition.supportMode == SupportMode.SMART_DRUM)
         {
             annotation { "Name" : "Top Z gap (layers)" }
@@ -193,9 +199,6 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
 
             annotation { "Name" : "Bottom Z gap above obstructions (layers)" }
             isInteger(definition.bottomZGapLayers, GAP_LAYERS_BOUNDS);
-
-            annotation { "Name" : "XY clearance from vertical walls" }
-            isLength(definition.xyClearance, XY_CLEARANCE_BOUNDS);
 
             annotation { "Name" : "Free outer edge offset" }
             isLength(definition.freeEdgeOffset, FREE_EDGE_BOUNDS);
@@ -223,18 +226,27 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
                 annotation { "Name" : "Fallback rail angle" }
                 isAngle(definition.railAngle, RAIL_ANGLE_BOUNDS);
             }
+        }
 
+        if (definition.supportMode == SupportMode.SMART_DRUM || definition.supportMode == SupportMode.ANTI_WOBBLE_FIN)
+        {
             annotation { "Name" : "Enable 2-layer base flange", "Default" : true }
             definition.enableBaseFlange is boolean;
             if (definition.enableBaseFlange)
             {
-                annotation { "Name" : "Flange direction", "Default" : FlangeDirection.OUTWARD, "UIHint" : UIHint.HORIZONTAL_ENUM }
-                definition.flangeDirection is FlangeDirection;
+                if (definition.supportMode == SupportMode.SMART_DRUM)
+                {
+                    annotation { "Name" : "Flange direction", "Default" : FlangeDirection.OUTWARD, "UIHint" : UIHint.HORIZONTAL_ENUM }
+                    definition.flangeDirection is FlangeDirection;
+                }
 
                 annotation { "Name" : "Flange width" }
                 isLength(definition.flangeWidth, FLANGE_W_BOUNDS);
             }
+        }
 
+        if (definition.supportMode == SupportMode.SMART_DRUM)
+        {
             annotation { "Name" : "Enable vertical collapse C-slit", "Default" : false }
             definition.enableCollapseSlit is boolean;
             if (definition.enableCollapseSlit)
@@ -272,19 +284,6 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
 
             annotation { "Name" : "Generate companion support_blocker", "Default" : false }
             definition.generateSupportBlocker is boolean;
-        }
-        else if (definition.supportMode == SupportMode.ANTI_WOBBLE_FIN)
-        {
-            annotation { "Name" : "XY wall clearance" }
-            isLength(definition.xyClearance, XY_CLEARANCE_BOUNDS);
-
-            annotation { "Name" : "Enable 2-layer base flange", "Default" : true }
-            definition.enableBaseFlange is boolean;
-            if (definition.enableBaseFlange)
-            {
-                annotation { "Name" : "Flange width" }
-                isLength(definition.flangeWidth, FLANGE_W_BOUNDS);
-            }
         }
     }
     {
@@ -736,14 +735,16 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                 var failedWalls = 0;
                 for (var wIdx = 0; wIdx < size(wallAdjFaces); wIdx += 1)
                 {
+                    var wallOk = false;
                     try silent
                     {
                         opOffsetFace(context, gid + ("offWall_" ~ wIdx), {
                             "moveFaces" : wallAdjFaces[wIdx],
                             "offsetDistance" : -definition.xyClearance
                         });
+                        wallOk = true;
                     }
-                    catch
+                    if (!wallOk)
                     {
                         failedWalls += 1;
                     }
