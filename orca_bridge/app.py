@@ -238,6 +238,14 @@ def reslice_latest(job_id: str) -> dict[str, Any]:
     return trigger_slice(SliceRequest(**job["source"]))
 
 
+@app.get("/slice", response_class=HTMLResponse)
+def slice_launcher_page() -> FileResponse:
+    slice_file = STATIC_DIR / "slice.html"
+    if not slice_file.exists():
+        raise HTTPException(status_code=500, detail="static/slice.html missing")
+    return FileResponse(slice_file)
+
+
 @app.get("/viewer/{job_id}", response_class=HTMLResponse)
 def viewer_page(job_id: str) -> FileResponse:
     viewer_file = STATIC_DIR / "viewer.html"
