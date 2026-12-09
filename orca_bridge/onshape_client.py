@@ -15,7 +15,7 @@ from typing import Any
 from urllib.parse import quote
 
 
-EVAL_ORCA_CONFIG_FS = """function(context is Context, queries is map)
+EVAL_ORCA_CONFIG_FS = """function(context is Context, queries)
 {
     var result = {};
     var query = qHasAttribute(
@@ -23,16 +23,17 @@ EVAL_ORCA_CONFIG_FS = """function(context is Context, queries is map)
         "orca_config"
     );
     var taggedBodies = evaluateQuery(context, query);
-    for (var body in taggedBodies)
+    var tids = transientQueriesToStrings(taggedBodies);
+    for (var i = 0; i < size(taggedBodies); i += 1)
     {
         var attrs = getAttributes(context, {
-            "entities" : body,
+            "entities" : taggedBodies[i],
             "name" : "orca_config"
         });
         if (size(attrs) > 0)
         {
             // Last applied OrcaPartConfig wins
-            result[body.transientId] = attrs[size(attrs) - 1];
+            result[tids[i]] = attrs[size(attrs) - 1];
         }
     }
     return result;
@@ -140,7 +141,11 @@ class OnshapeClient:
                         "and (3) onshape.base_url in config.yaml matches your Onshape domain."
                     )
 
-                resp.raise_for_status()
+                if resp.status_code >= 400:
+                    body_snippet = resp.text.strip()[:800]
+                    raise RuntimeError(
+                        f"Onshape API error {resp.status_code} for {resp.url}: {body_snippet}"
+                    )
                 return resp
 
         raise RuntimeError(f"Too many redirects calling Onshape endpoint {path}")
@@ -194,7 +199,7 @@ class OnshapeClient:
         params: dict[str, str] = {}
         if configuration:
             params["configuration"] = configuration
-        payload = {"script": EVAL_ORCA_CONFIG_FS, "queries": []}
+        payload = {"script": EVAL_ORCA_CONFIG_FS}
         resp = self._request(
             "POST",
             f"/api/v6/partstudios/d/{did}/m/{mid}/e/{eid}/featurescript",
@@ -202,6 +207,14 @@ class OnshapeClient:
             json=payload,
         )
         body = resp.json()
+        notices = body.get("notices") or []
+        errors = [
+            n.get("message", str(n))
+            for n in notices
+            if isinstance(n, dict) and str(n.get("level", "")).upper() == "ERROR"
+        ]
+        if errors:
+            raise RuntimeError(f"FeatureScript evaluation error: {'; '.join(errors)}")
         return decode_fs_map(body.get("result"))
 
     def export_part_stl(
@@ -283,22 +296,35 @@ class OnshapeClient:
 
 
 def decode_fs_value(node: Any) -> Any:
-    """Recursively unwrap Onshape BTFSValue* JSON nodes into plain Python dicts/values."""
+    """Recursively unwrap Onshape BTFSValue* JSON nodes (both API v6 btType & legacy typeName)."""
     if not isinstance(node, dict):
         return node
-    type_name = node.get("typeName")
-    if type_name == "BTFSValueMap":
+
+    raw_type = str(node.get("btType") or node.get("typeName") or "")
+    # Onshape API v6 puts 'value'/'key' at top-level; older versions nest under 'message'
+    container = node.get("message") if isinstance(node.get("message"), dict) else node
+
+    if raw_type.startswith("BTFSValueMap") and not raw_type.startswith("BTFSValueMapEntry"):
         out: dict[str, Any] = {}
-        for entry in node.get("message", {}).get("value", []):
-            key = decode_fs_value(entry.get("message", {}).get("key"))
-            val = decode_fs_value(entry.get("message", {}).get("value"))
+        for entry in container.get("value") or []:
+            if not isinstance(entry, dict):
+                continue
+            entry_box = entry.get("message") if isinstance(entry.get("message"), dict) else entry
+            key = decode_fs_value(entry_box.get("key"))
+            val = decode_fs_value(entry_box.get("value"))
             if key is not None:
                 out[str(key)] = val
         return out
-    if type_name == "BTFSValueArray":
-        return [decode_fs_value(v) for v in node.get("message", {}).get("value", [])]
+
+    if raw_type.startswith("BTFSValueArray"):
+        return [decode_fs_value(v) for v in (container.get("value") or [])]
+
+    if "value" in container and raw_type.startswith("BTFSValue"):
+        return container["value"]
+
     if "message" in node and isinstance(node["message"], dict) and "value" in node["message"]:
         return node["message"]["value"]
+
     return node
 
 

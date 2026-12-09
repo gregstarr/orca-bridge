@@ -386,6 +386,36 @@ class TestOrcaBridgeMVP(unittest.TestCase):
         self.assertEqual(client.access_key, "ak_1234")
         self.assertEqual(client.secret_key, "sk_5678")
 
+    def test_decode_fs_map_unwraps_onshape_v6_bttype_payload(self) -> None:
+        v6_result = {
+            "btType": "BTFSValueMap-59",
+            "value": [
+                {
+                    "btType": "BTFSValueMapEntry-2077",
+                    "key": {"btType": "BTFSValueString-1422", "value": "JHD"},
+                    "value": {
+                        "btType": "BTFSValueMap-59",
+                        "value": [
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "subtype"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "modifier_part"},
+                            },
+                            {
+                                "btType": "BTFSValueMapEntry-2077",
+                                "key": {"btType": "BTFSValueString-1422", "value": "wall_loops"},
+                                "value": {"btType": "BTFSValueString-1422", "value": "6"},
+                            },
+                        ],
+                    },
+                }
+            ],
+        }
+        self.assertEqual(
+            decode_fs_map(v6_result),
+            {"JHD": {"subtype": "modifier_part", "wall_loops": "6"}},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
