@@ -194,6 +194,7 @@ class OnshapeClient:
         mid: str,
         eid: str,
         configuration: str = "",
+        debug_dump_path: Path | None = None,
     ) -> dict[str, dict[str, str]]:
         """Run inline FeatureScript readback returning {transientId: orca_config}."""
         params: dict[str, str] = {}
@@ -207,6 +208,11 @@ class OnshapeClient:
             json=payload,
         )
         body = resp.json()
+        if debug_dump_path is not None:
+            import json
+
+            debug_dump_path.parent.mkdir(parents=True, exist_ok=True)
+            debug_dump_path.write_text(json.dumps(body, indent=2), encoding="utf-8")
         notices = body.get("notices") or []
         errors = [
             n.get("message", str(n))
@@ -264,7 +270,11 @@ class OnshapeClient:
         mid = self.lock_microversion(did, wvm, wvmid)
         parts_meta = self.fetch_solid_parts(did, mid, eid, configuration=configuration)
         attrs_by_tid = self.evaluate_orca_attributes(
-            did, mid, eid, configuration=configuration
+            did,
+            mid,
+            eid,
+            configuration=configuration,
+            debug_dump_path=out_dir / "featurescript_eval_raw.json",
         )
 
         stl_dir = out_dir / "stls"
@@ -296,17 +306,19 @@ class OnshapeClient:
 
 
 def decode_fs_value(node: Any) -> Any:
-    """Recursively unwrap Onshape BTFSValue* JSON nodes (both API v6 btType & legacy typeName)."""
+    """Recursively unwrap Onshape BTFSValue* JSON nodes (API v6 btType, FQN btType, & legacy typeName)."""
     if not isinstance(node, dict):
         return node
 
     raw_type = str(node.get("btType") or node.get("typeName") or "")
+    short_type = raw_type.rsplit(".", 1)[-1]
     # Onshape API v6 puts 'value'/'key' at top-level; older versions nest under 'message'
     container = node.get("message") if isinstance(node.get("message"), dict) else node
 
-    if raw_type.startswith("BTFSValueMap") and not raw_type.startswith("BTFSValueMapEntry"):
+    if short_type.startswith("BTFSValueMap") and not short_type.startswith("BTFSValueMapEntry"):
         out: dict[str, Any] = {}
-        for entry in container.get("value") or []:
+        entries = container.get("value") if "value" in container else container.get("values")
+        for entry in entries or []:
             if not isinstance(entry, dict):
                 continue
             entry_box = entry.get("message") if isinstance(entry.get("message"), dict) else entry
@@ -316,10 +328,11 @@ def decode_fs_value(node: Any) -> Any:
                 out[str(key)] = val
         return out
 
-    if raw_type.startswith("BTFSValueArray"):
-        return [decode_fs_value(v) for v in (container.get("value") or [])]
+    if short_type.startswith("BTFSValueArray"):
+        items = container.get("value") if "value" in container else container.get("values")
+        return [decode_fs_value(v) for v in (items or [])]
 
-    if "value" in container and raw_type.startswith("BTFSValue"):
+    if "value" in container and short_type.startswith("BTFSValue"):
         return container["value"]
 
     if "message" in node and isinstance(node["message"], dict) and "value" in node["message"]:

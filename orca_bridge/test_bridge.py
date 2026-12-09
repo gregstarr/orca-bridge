@@ -429,6 +429,51 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             found = resolve_orca_datadir([str(preset)])
             self.assertEqual(found, root.resolve())
 
+    def test_decode_fs_map_unwraps_fqn_belmonttech_payload(self) -> None:
+        fqn_result = {
+            "btType": "com.belmonttech.serialize.fsvalue.BTFSValueMap",
+            "value": [
+                {
+                    "btType": "com.belmonttech.serialize.fsvalue.BTFSValueMapEntry",
+                    "key": {
+                        "btType": "com.belmonttech.serialize.fsvalue.BTFSValueString",
+                        "value": "JHD",
+                    },
+                    "value": {
+                        "btType": "com.belmonttech.serialize.fsvalue.BTFSValueMap",
+                        "value": [
+                            {
+                                "btType": "com.belmonttech.serialize.fsvalue.BTFSValueMapEntry",
+                                "key": {
+                                    "btType": "com.belmonttech.serialize.fsvalue.BTFSValueString",
+                                    "value": "subtype",
+                                },
+                                "value": {
+                                    "btType": "com.belmonttech.serialize.fsvalue.BTFSValueString",
+                                    "value": "modifier_part",
+                                },
+                            },
+                            {
+                                "btType": "com.belmonttech.serialize.fsvalue.BTFSValueMapEntry",
+                                "key": {
+                                    "btType": "com.belmonttech.serialize.fsvalue.BTFSValueString",
+                                    "value": "sparse_infill_density",
+                                },
+                                "value": {
+                                    "btType": "com.belmonttech.serialize.fsvalue.BTFSValueString",
+                                    "value": "100%",
+                                },
+                            },
+                        ],
+                    },
+                }
+            ],
+        }
+        self.assertEqual(
+            decode_fs_map(fqn_result),
+            {"JHD": {"subtype": "modifier_part", "sparse_infill_density": "100%"}},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
