@@ -2,12 +2,20 @@ FeatureScript 3132;
 import(path : "onshape/std/common.fs", version : "3132.0");
 
 /**
- * OrcaPartConfig (Hybrid MVP)
+ * OrcaPartConfig (v1.1 — Hybrid + Face-Bound Slicer Metadata)
  * Attaches non-destructive per-body Orca Slicer metadata ("orca_config") to solid bodies
- * in an Onshape Print_Prep Part Studio. Keeps quick toggles for the 3 most common settings
- * (Wall Loops, Infill %, Auto Support) plus a freeform Extra Overrides (key=value, ...)
- * text field that passes any Orca model_settings.config key straight through.
+ * OR thickens selected faces into thin solid modifier/blocker/enforcer shells so settings
+ * like fuzzy skin, ironing, seam zones, or support blockers stay parametrically bound to
+ * Onshape faces across CAD revisions.
  */
+
+export enum OrcaTargetMode
+{
+    annotation { "Name" : "Solid Bodies" }
+    SOLID_BODIES,
+    annotation { "Name" : "Faces (Create Modifier Shell)" }
+    FACES_AS_SHELL
+}
 
 export enum OrcaPartSubtype
 {
@@ -23,6 +31,18 @@ export enum OrcaPartSubtype
     SUPPORT_ENFORCER
 }
 
+export enum OrcaFaceRole
+{
+    annotation { "Name" : "Modifier Volume" }
+    MODIFIER_PART,
+    annotation { "Name" : "Support Blocker" }
+    SUPPORT_BLOCKER,
+    annotation { "Name" : "Support Enforcer" }
+    SUPPORT_ENFORCER,
+    annotation { "Name" : "Negative Volume" }
+    NEGATIVE_PART
+}
+
 const SUBTYPE_MAP = {
     (OrcaPartSubtype.NORMAL_PART) : "normal_part",
     (OrcaPartSubtype.MODIFIER_PART) : "modifier_part",
@@ -31,15 +51,43 @@ const SUBTYPE_MAP = {
     (OrcaPartSubtype.SUPPORT_ENFORCER) : "support_enforcer"
 };
 
+const FACE_ROLE_MAP = {
+    (OrcaFaceRole.MODIFIER_PART) : "modifier_part",
+    (OrcaFaceRole.SUPPORT_BLOCKER) : "support_blocker",
+    (OrcaFaceRole.SUPPORT_ENFORCER) : "support_enforcer",
+    (OrcaFaceRole.NEGATIVE_PART) : "negative_part"
+};
+
+const SHELL_THICKNESS_BOUNDS = {
+    (millimeter) : [0.1, 0.4, 5.0]
+} as LengthBoundSpec;
+
 annotation { "Feature Type Name" : "Orca Part Config" }
 export const orcaPartConfig = defineFeature(function(context is Context, id is Id, definition is map)
     precondition
     {
-        annotation { "Name" : "Target solid bodies", "Filter" : EntityType.BODY && BodyType.SOLID }
-        definition.parts is Query;
+        annotation { "Name" : "Target Mode", "Default" : OrcaTargetMode.SOLID_BODIES, "UIHint" : UIHint.HORIZONTAL_ENUM }
+        definition.targetMode is OrcaTargetMode;
 
-        annotation { "Name" : "Part Role (subtype)", "Default" : OrcaPartSubtype.NORMAL_PART }
-        definition.subtype is OrcaPartSubtype;
+        if (definition.targetMode == OrcaTargetMode.SOLID_BODIES)
+        {
+            annotation { "Name" : "Target solid bodies", "Filter" : EntityType.BODY && BodyType.SOLID }
+            definition.parts is Query;
+
+            annotation { "Name" : "Part Role (subtype)", "Default" : OrcaPartSubtype.NORMAL_PART }
+            definition.subtype is OrcaPartSubtype;
+        }
+        else
+        {
+            annotation { "Name" : "Target faces", "Filter" : EntityType.FACE }
+            definition.faces is Query;
+
+            annotation { "Name" : "Face Shell Role", "Default" : OrcaFaceRole.MODIFIER_PART }
+            definition.faceRole is OrcaFaceRole;
+
+            annotation { "Name" : "Shell Thickness (straddles face)" }
+            isLength(definition.shellThickness, SHELL_THICKNESS_BOUNDS);
+        }
 
         // 1. Wall Loops
         annotation { "Name" : "Override Wall Loops", "Default" : false }
@@ -69,13 +117,31 @@ export const orcaPartConfig = defineFeature(function(context is Context, id is I
         }
 
         // 4. Freeform escape hatch for any other Orca model_settings.config key=value overrides
-        // Example: sparse_infill_pattern=rectilinear, ironing_type=top, top_shell_layers=5
+        // Example: fuzzy_skin=outside, ironing_type=top, sparse_infill_pattern=rectilinear
         annotation { "Name" : "Extra Overrides (key=value, ...)", "Default" : "" }
         definition.extraOverrides is string;
     }
     {
+        var isFaceMode = (definition.targetMode == OrcaTargetMode.FACES_AS_SHELL);
+        var subtypeStr = isFaceMode
+            ? FACE_ROLE_MAP[definition.faceRole]
+            : SUBTYPE_MAP[definition.subtype];
+
+        var targetBodies = definition.parts;
+
+        if (isFaceMode)
+        {
+            var halfT = definition.shellThickness / 2;
+            opThicken(context, id + "faceShell", {
+                "entities" : definition.faces,
+                "thickness1" : halfT,
+                "thickness2" : halfT
+            });
+            targetBodies = qCreatedBy(id + "faceShell", EntityType.BODY);
+        }
+
         var configMap = {
-            "subtype" : SUBTYPE_MAP[definition.subtype]
+            "subtype" : subtypeStr
         };
 
         if (definition.overrideWallLoops)
@@ -96,40 +162,40 @@ export const orcaPartConfig = defineFeature(function(context is Context, id is I
         }
 
         setAttribute(context, {
-            "entities" : definition.parts,
+            "entities" : targetBodies,
             "name" : "orca_config",
             "attribute" : configMap
         });
 
         // Visual cue in Print_Prep so modifier/blocker/enforcer/negative volumes stay translucent
-        if (definition.subtype == OrcaPartSubtype.MODIFIER_PART)
+        if (subtypeStr == "modifier_part")
         {
             setProperty(context, {
-                "entities" : definition.parts,
+                "entities" : targetBodies,
                 "propertyType" : PropertyType.APPEARANCE,
                 "value" : color(0.95, 0.55, 0.12, 0.35)
             });
         }
-        else if (definition.subtype == OrcaPartSubtype.SUPPORT_BLOCKER)
+        else if (subtypeStr == "support_blocker")
         {
             setProperty(context, {
-                "entities" : definition.parts,
+                "entities" : targetBodies,
                 "propertyType" : PropertyType.APPEARANCE,
                 "value" : color(0.86, 0.22, 0.22, 0.30)
             });
         }
-        else if (definition.subtype == OrcaPartSubtype.SUPPORT_ENFORCER)
+        else if (subtypeStr == "support_enforcer")
         {
             setProperty(context, {
-                "entities" : definition.parts,
+                "entities" : targetBodies,
                 "propertyType" : PropertyType.APPEARANCE,
                 "value" : color(0.16, 0.72, 0.42, 0.30)
             });
         }
-        else if (definition.subtype == OrcaPartSubtype.NEGATIVE_PART)
+        else if (subtypeStr == "negative_part")
         {
             setProperty(context, {
-                "entities" : definition.parts,
+                "entities" : targetBodies,
                 "propertyType" : PropertyType.APPEARANCE,
                 "value" : color(0.45, 0.45, 0.55, 0.30)
             });

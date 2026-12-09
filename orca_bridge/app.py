@@ -190,6 +190,7 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
         "sliced_3mf": str(slice_res.sliced_3mf_path),
         "gcode_path": str(slice_res.gcode_path),
         "compile_meta": compile_meta,
+        "build_plate": cfg.get("build_plate", {"width_mm": 250, "depth_mm": 250}),
         "stats": slice_res.stats,
         "drc": slice_res.drc,
         "parts": [
