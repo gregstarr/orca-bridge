@@ -665,13 +665,24 @@ def _collect_object_level_overrides(
          If multiple primary parts disagree on enable_support, "1" wins.
       2. Non-primary parts (e.g. support_enforcer / modifier_part) for keys
          not already set by primary parts, never allowing non-normal parts to
-         force enable_support="0" on the parent assembly.
+         force enable_support="0" on the parent assembly. Presence of any
+         support_enforcer automatically promotes enable_support="1" unless a
+         primary part explicitly set enable_support="0".
       3. Smart-support auxiliary normal_part bodies (orca_support_role set)
-         only as a fallback when no higher-priority part set the key.
+         only as a fallback when no higher-priority part set the key; never
+         allowing them to force enable_support="0" when a primary part exists.
     """
     primary_overrides: dict[str, str] = {}
     secondary_overrides: dict[str, str] = {}
     auxiliary_overrides: dict[str, str] = {}
+
+    has_primary_normal = any(
+        subtype == "normal_part" and not support_role
+        for subtype, support_role, _ in normalized_parts
+    )
+    has_support_enforcer = any(
+        subtype == "support_enforcer" for subtype, _, _ in normalized_parts
+    )
 
     for subtype, support_role, cfg in normalized_parts:
         is_primary_normal = subtype == "normal_part" and not support_role
@@ -686,6 +697,9 @@ def _collect_object_level_overrides(
                     continue
                 primary_overrides[key] = val
             elif is_aux_normal:
+                # Never let smart drums / anti-wobble fins disable supports on a parent part's assembly
+                if key == "enable_support" and val == "0" and has_primary_normal:
+                    continue
                 if key == "enable_support" and auxiliary_overrides.get("enable_support") == "1":
                     continue
                 auxiliary_overrides[key] = val
@@ -694,6 +708,9 @@ def _collect_object_level_overrides(
                 if key == "enable_support" and val == "0":
                     continue
                 secondary_overrides[key] = val
+
+    if has_support_enforcer and "enable_support" not in secondary_overrides:
+        secondary_overrides["enable_support"] = "1"
 
     merged: dict[str, str] = {}
     merged.update(auxiliary_overrides)

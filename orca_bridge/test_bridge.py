@@ -1042,6 +1042,66 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             self.assertNotIn("assembly", keys)
             self.assertNotIn("orca_assembly", keys)
 
+    def test_support_enforcer_auto_enables_support_and_smart_drum_never_disables_parent(self) -> None:
+        # 1. Plain part + support_enforcer (no enable_support set anywhere) -> auto enables support
+        xml_enforced = build_model_settings_xml(
+            [
+                MeshPartInput("Body", *make_box_mesh(0, 0, 0, 20, 20, 10), {"subtype": "normal_part"}),
+                MeshPartInput(
+                    "Face_Enforcer",
+                    *make_box_mesh(4, 4, 4, 16, 16, 8),
+                    {"subtype": "support_enforcer", "support_type": "tree(manual)"},
+                ),
+                MeshPartInput(
+                    "SUP_Drum_1",
+                    *make_box_mesh(2, 2, 0, 8, 8, 4),
+                    {"subtype": "normal_part", "enable_support": "0", "orca_support_role": "smart_drum"},
+                ),
+            ]
+        )
+        root = ET.fromstring(xml_enforced)
+        obj = root.find("object")
+        assert obj is not None
+        obj_meta = {m.attrib["key"]: m.attrib["value"] for m in obj.findall("metadata")}
+        self.assertEqual(obj_meta["enable_support"], "1")
+        self.assertEqual(obj_meta["support_type"], "tree(manual)")
+
+        # 2. Plain part + Smart Drum / Anti-Wobble Fin only -> drum/fin does NOT force enable_support="0" on parent
+        xml_drum_only = build_model_settings_xml(
+            [
+                MeshPartInput("Body", *make_box_mesh(0, 0, 0, 20, 20, 10), {"subtype": "normal_part"}),
+                MeshPartInput(
+                    "SUP_Fin_1",
+                    *make_box_mesh(20.4, 8, 0, 30, 10, 8),
+                    {"subtype": "normal_part", "enable_support": "0", "orca_support_role": "anti_wobble_fin"},
+                ),
+            ]
+        )
+        obj2 = ET.fromstring(xml_drum_only).find("object")
+        assert obj2 is not None
+        obj2_meta = {m.attrib["key"]: m.attrib["value"] for m in obj2.findall("metadata")}
+        self.assertNotIn("enable_support", obj2_meta)
+
+        # 3. Primary part explicitly setting enable_support="0" still overrides enforcer auto-enable
+        xml_explicit_off = build_model_settings_xml(
+            [
+                MeshPartInput(
+                    "Body",
+                    *make_box_mesh(0, 0, 0, 20, 20, 10),
+                    {"subtype": "normal_part", "enable_support": "0"},
+                ),
+                MeshPartInput(
+                    "Face_Enforcer",
+                    *make_box_mesh(4, 4, 4, 16, 16, 8),
+                    {"subtype": "support_enforcer"},
+                ),
+            ]
+        )
+        obj3 = ET.fromstring(xml_explicit_off).find("object")
+        assert obj3 is not None
+        obj3_meta = {m.attrib["key"]: m.attrib["value"] for m in obj3.findall("metadata")}
+        self.assertEqual(obj3_meta["enable_support"], "0")
+
 
 if __name__ == "__main__":
     unittest.main()
