@@ -2,11 +2,12 @@ FeatureScript 3132;
 import(path : "onshape/std/common.fs", version : "3132.0");
 
 /**
- * AntiWobbleFin (Curved-Wall-Safe Side Stability Buttress for Tall/Thin Prints)
+ * AntiWobbleFin (Curved-Wall & Windowed-Shell-Safe Side Stability Buttress)
  *
- * Generates thin, self-supporting stability fins that conform cleanly to planar,
- * curved, and cylindrical side walls with an exact XY clearance gap, spaced
- * snap-off micro tear-tabs, and an optional 2-layer bed adhesion flange.
+ * Generates thin, self-supporting stability fins that stay strictly outside
+ * planar, curved, and cylindrical walls (including thin hollow shells with
+ * side windows), with exact XY clearance, wall-verified snap-off micro tear-tabs,
+ * optional maximum height cap, and an optional 2-layer bed adhesion flange.
  *
  * Automatically tags generated bodies with `orca_config` attributes for OrcaSlicer.
  */
@@ -35,6 +36,10 @@ const FIN_REACH_BOUNDS = {
     (millimeter) : [4.0, 15.0, 100.0]
 } as LengthBoundSpec;
 
+const FIN_MAX_H_BOUNDS = {
+    (millimeter) : [5.0, 40.0, 500.0]
+} as LengthBoundSpec;
+
 const FIN_TAB_PITCH_BOUNDS = {
     (millimeter) : [5.0, 12.0, 50.0]
 } as LengthBoundSpec;
@@ -61,6 +66,14 @@ export const antiWobbleFin = defineFeature(function(context is Context, id is Id
 
         annotation { "Name" : "Base reach on bed" }
         isLength(definition.finReach, FIN_REACH_BOUNDS);
+
+        annotation { "Name" : "Limit maximum height", "Default" : false }
+        definition.limitMaxHeight is boolean;
+        if (definition.limitMaxHeight)
+        {
+            annotation { "Name" : "Maximum height" }
+            isLength(definition.maxFinHeight, FIN_MAX_H_BOUNDS);
+        }
 
         annotation { "Name" : "Fin thickness (x line width)" }
         isInteger(definition.finLineMultiple, FIN_THICK_MULT_BOUNDS);
@@ -159,6 +172,21 @@ function tagSupportBody(context is Context, bodyQ is Query, role is string, cfg 
     });
 }
 
+function hasSolidWallAtZ(context is Context, owner is Query, basePt is Vector, bedCS is CoordSystem, outDir is Vector, zVal is ValueWithUnits) returns boolean
+{
+    if (isQueryEmpty(context, owner))
+    {
+        return true;
+    }
+    var probe1 = basePt + bedCS.zAxis * zVal - outDir * (0.20 * millimeter);
+    if (!isQueryEmpty(context, qContainsPoint(owner, probe1)))
+    {
+        return true;
+    }
+    var probe2 = basePt + bedCS.zAxis * zVal - outDir * (0.50 * millimeter);
+    return !isQueryEmpty(context, qContainsPoint(owner, probe2));
+}
+
 function buildAntiWobbleFin(context is Context, id is Id, definition is map, bedCS is CoordSystem)
 {
     var faces = evaluateQuery(context, definition.finWallFaces);
@@ -186,13 +214,17 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
         {
             zTop = fbb.maxCorner[2];
         }
+        if (definition.limitMaxHeight)
+        {
+            zTop = min(zTop, definition.maxFinHeight);
+        }
         if (zTop <= flh + lh * 2)
         {
             reportFeatureWarning(context, id, "Skipped side wall face #" ~ (i + 1) ~ " (too short for an anti-wobble fin).");
             continue;
         }
 
-        // Analytical surface detection so cylindrical faces work cleanly at any angle or contact point
+        // Analytical surface detection so cylindrical & planar vertical walls never get penetrated
         var midPlane = evFaceTangentPlane(context, { "face" : face, "parameter" : vector(0.5, 0.5) });
         var surfDef = undefined;
         try silent
@@ -200,6 +232,8 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
             surfDef = evSurfaceDefinition(context, { "face" : face });
         }
         var isCyl = (surfDef != undefined && surfDef is Cylinder);
+        var isVertPlane = (surfDef != undefined && surfDef is Plane && abs(dot(surfDef.normal, bedCS.zAxis)) < 0.01);
+        var isVertCyl = false;
         var cylSign = 1;
         var cylRad = 10.0 * millimeter;
         if (isCyl)
@@ -207,6 +241,7 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
             cylRad = surfDef.radius;
             var cOrg = surfDef.coordSystem.origin;
             var cAxis = normalize(surfDef.coordSystem.zAxis);
+            isVertCyl = (abs(dot(cAxis, bedCS.zAxis)) > 0.99);
             var midV = (midPlane.origin - cOrg) - cAxis * dot(midPlane.origin - cOrg, cAxis);
             if (norm(midV) > 1e-4 * millimeter)
             {
@@ -214,7 +249,7 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
             }
         }
 
-        // Build list of (contactPt, rawNormal) targets — 1 per anchor if provided, else 1 at face midpoint
+        // Build list of (point, normal, radDir) targets — 1 per anchor if provided, else 1 on solid wall
         var targets = [];
         if (size(anchorQueries) > 0)
         {
@@ -261,7 +296,8 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                     var onCylPt = cOrg + axial + radDir * cylRad;
                     targets = append(targets, {
                         "point" : onCylPt,
-                        "normal" : radDir * cylSign
+                        "normal" : radDir * cylSign,
+                        "radDir" : radDir
                     });
                 }
                 else
@@ -281,7 +317,8 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                     }
                     targets = append(targets, {
                         "point" : hitPt,
-                        "normal" : hitNorm
+                        "normal" : hitNorm,
+                        "radDir" : undefined
                     });
                 }
             }
@@ -290,27 +327,56 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
         {
             var defPt = midPlane.origin;
             var defNorm = midPlane.normal;
-            // Handle horizontal cylinder whose UV midpoint normal points straight +Z / -Z
+            var defRad = undefined;
             if (isCyl)
             {
+                var cOrg = surfDef.coordSystem.origin;
+                var cAxis = normalize(surfDef.coordSystem.zAxis);
+                var midV = (midPlane.origin - cOrg) - cAxis * dot(midPlane.origin - cOrg, cAxis);
+                defRad = (norm(midV) > 1e-4 * millimeter) ? normalize(midV) : bedCS.xAxis;
+
+                // Handle horizontal cylinder whose UV midpoint normal points straight +Z / -Z
                 var nTest = defNorm - bedCS.zAxis * dot(defNorm, bedCS.zAxis);
                 if (norm(nTest) < 0.15)
                 {
-                    var cOrg = surfDef.coordSystem.origin;
-                    var cAxis = normalize(surfDef.coordSystem.zAxis);
                     var perpXY = cross(cAxis, bedCS.zAxis);
                     if (norm(perpXY) > 1e-4)
                     {
-                        var radDir = normalize(perpXY);
+                        defRad = normalize(perpXY);
                         var axial = cAxis * dot(midPlane.origin - cOrg, cAxis);
-                        defPt = cOrg + axial + radDir * cylRad;
-                        defNorm = radDir * cylSign;
+                        defPt = cOrg + axial + defRad * cylRad;
+                        defNorm = defRad * cylSign;
+                    }
+                }
+                else if (isVertCyl && !isQueryEmpty(context, owner))
+                {
+                    // Avoid default azimuth landing inside a side window on a vertical cylindrical shell
+                    var zCheck = max(flh + lh * 3, zTop * 0.5);
+                    var candOut = definition.finFlipOutward ? -(defRad * cylSign) : (defRad * cylSign);
+                    var candBase = defPt - bedCS.zAxis * pointZInCS(defPt, bedCS);
+                    if (!hasSolidWallAtZ(context, owner, candBase, bedCS, candOut, zCheck))
+                    {
+                        for (var step = 0; step < 8; step += 1)
+                        {
+                            var ang = (step * 45) * degree;
+                            var tryRad = normalize(cos(ang) * bedCS.xAxis + sin(ang) * yAxis(bedCS));
+                            var tryPt = cOrg - bedCS.zAxis * pointZInCS(cOrg, bedCS) + tryRad * cylRad;
+                            var tryOut = definition.finFlipOutward ? -(tryRad * cylSign) : (tryRad * cylSign);
+                            if (hasSolidWallAtZ(context, owner, tryPt, bedCS, tryOut, zCheck))
+                            {
+                                defRad = tryRad;
+                                defPt = tryPt;
+                                defNorm = tryRad * cylSign;
+                                break;
+                            }
+                        }
                     }
                 }
             }
             targets = append(targets, {
                 "point" : defPt,
-                "normal" : defNorm
+                "normal" : defNorm,
+                "radDir" : defRad
             });
         }
 
@@ -332,25 +398,43 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
             // Right-handed frame where local X = outDir, local Y = +bedCS.zAxis, normal = cross(outDir, +Z)
             var sideDir = normalize(cross(outDir, bedCS.zAxis));
 
-            var reach = definition.finReach;
             var xyGap = definition.xyClearance;
             var basePt = tgt.point - bedCS.zAxis * pointZInCS(tgt.point, bedCS);
             var finPlane = plane(basePt - sideDir * (finT / 2), sideDir, outDir);
 
-            // Shallow inward reach so we conform cleanly to curved walls without stabbing through cylinders/pipes
-            var inwardReach = isCyl ? max(1.2 * millimeter, min(3.5 * millimeter, cylRad * 0.45)) : 3.5 * millimeter;
+            // Compute exact chord sagitta for curved cylinder across fin thickness so fin stays strictly OUTSIDE shell/windows
+            var chordSag = 0 * millimeter;
+            var isConcaveSide = false;
+            if (isVertCyl && cylRad > finT * 0.51)
+            {
+                var ratio = (finT / 2) / cylRad;
+                chordSag = cylRad * (1 - sqrt(max(0, 1 - ratio * ratio)));
+                if (tgt.radDir != undefined && dot(outDir, tgt.radDir) < 0)
+                {
+                    isConcaveSide = true;
+                }
+            }
+
+            // On vertical cylinders and vertical planes, start fin body STRICTLY OUTSIDE wall (>= +xyGap) so it can NEVER penetrate a shell or window
+            var isStrictVertical = (isVertCyl || isVertPlane);
+            var finStartX = isStrictVertical ? (xyGap + (isConcaveSide ? chordSag : 0 * millimeter)) : -1.5 * millimeter;
+            var tabInnerX = isStrictVertical
+                ? -(isConcaveSide ? (0.15 * millimeter) : (chordSag + 0.15 * millimeter))
+                : -1.5 * millimeter;
+
             var tipDepth = max(2.0 * millimeter, finT * 2);
+            var reach = max(definition.finReach, max(xyGap, finStartX) + tipDepth + 1.0 * millimeter);
             var footLip = min(1.6 * millimeter, zTop * 0.25);
 
             var skId = tid + "sk";
             var sk = newSketchOnPlane(context, skId, { "sketchPlane" : finPlane });
             var pts = [
-                vector(-inwardReach, 0 * millimeter),
+                vector(finStartX, 0 * millimeter),
                 vector(reach, 0 * millimeter),
                 vector(reach, footLip),
-                vector(xyGap + tipDepth, zTop),
-                vector(-inwardReach, zTop),
-                vector(-inwardReach, 0 * millimeter)
+                vector(max(xyGap, finStartX) + tipDepth, zTop),
+                vector(finStartX, zTop),
+                vector(finStartX, 0 * millimeter)
             ];
             skPolyline(sk, "finPoly", { "points" : pts });
             skSolve(sk);
@@ -367,7 +451,7 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
             });
             var finBody = qCreatedBy(extId, EntityType.BODY);
 
-            // Conformally subtract owner + outward-shifted owner copy so fin hugs curved/cylindrical walls with exact xyGap
+            // Still trim against owner + outward-shifted owner copy so any protruding collars/bosses keep exact xyGap
             if (!isQueryEmpty(context, owner))
             {
                 try silent
@@ -398,7 +482,7 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                     }
                 }
 
-                // Discard only stray inward slivers behind the wall (safe even if a base collar trims outer reach)
+                // Discard any stray inward slivers behind the wall
                 var finCS = coordSystem(basePt, outDir, bedCS.zAxis);
                 var pieces = evaluateQuery(context, qBodyType(finBody, BodyType.SOLID));
                 for (var pI = 0; pI < size(pieces); pI += 1)
@@ -422,7 +506,7 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                 continue;
             }
 
-            // Conformal snap-off micro tear-tabs spaced every finTabPitch in Z (always at least 1 near top)
+            // Conformal snap-off micro tear-tabs spaced every finTabPitch in Z (verified against solid wall so tabs NEVER poke through windows!)
             var tabH = max(0.40 * millimeter, 2 * lh);
             var tabZs = [];
             var zTab = definition.finTabPitch;
@@ -436,15 +520,38 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                 tabZs = [zTop - max(1.5 * millimeter, 3 * lh)];
             }
 
+            var nudgeOffsets = [0 * millimeter, 1.5 * millimeter, -1.5 * millimeter, 3.0 * millimeter, -3.0 * millimeter];
+            var tabsPlaced = 0;
+
             for (var tabIdx = 0; tabIdx < size(tabZs); tabIdx += 1)
             {
+                var validZ = undefined;
+                for (var nOff in nudgeOffsets)
+                {
+                    var candZ = tabZs[tabIdx] + nOff;
+                    if (candZ < flh + lh * 2 || candZ + tabH > zTop - 0.3 * millimeter)
+                    {
+                        continue;
+                    }
+                    if (hasSolidWallAtZ(context, owner, basePt, bedCS, outDir, candZ + tabH / 2))
+                    {
+                        validZ = candZ;
+                        break;
+                    }
+                }
+                if (validZ == undefined)
+                {
+                    // Window opening at this Z height — skip tear-tab so nothing protrudes into the shell
+                    continue;
+                }
+
                 try silent
                 {
                     var tSkId = tid + ("tabSk_" ~ tabIdx);
                     var tsk = newSketchOnPlane(context, tSkId, { "sketchPlane" : finPlane });
                     skRectangle(tsk, "tRect", {
-                        "firstCorner" : vector(-inwardReach, tabZs[tabIdx]),
-                        "secondCorner" : vector(xyGap + tipDepth * 0.85, tabZs[tabIdx] + tabH)
+                        "firstCorner" : vector(tabInnerX, validZ),
+                        "secondCorner" : vector(max(xyGap, finStartX) + tipDepth * 0.85, validZ + tabH)
                     });
                     skSolve(tsk);
                     var tExtId = tid + ("tabExt_" ~ tabIdx);
@@ -485,11 +592,17 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                             "tools" : qUnion([finBody, goodTabs]),
                             "operationType" : BooleanOperationType.UNION
                         });
+                        tabsPlaced += 1;
                     }
                 }
             }
 
-            // Optional 2-layer bed adhesion flange
+            if (tabsPlaced == 0)
+            {
+                reportFeatureWarning(context, id, "Fin #" ~ (finCounter + 1) ~ " aligned with a window opening (no tear-tabs attached). Pick a contact point on a solid wall pillar.");
+            }
+
+            // Optional 2-layer bed adhesion flange (strictly outside wall)
             if (definition.enableBaseFlange)
             {
                 var flangeH = flh + lh;
@@ -497,8 +610,9 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
                 var footPlane = plane(basePt, bedCS.zAxis, outDir);
                 var fsk = newSketchOnPlane(context, fSkId, { "sketchPlane" : footPlane });
                 var halfFoot = definition.flangeWidth + finT / 2;
+                var footStartX = max(xyGap, finStartX) + 0.1 * millimeter;
                 skRectangle(fsk, "footRect", {
-                    "firstCorner" : vector(xyGap + 0.2 * millimeter, -halfFoot),
+                    "firstCorner" : vector(footStartX, -halfFoot),
                     "secondCorner" : vector(reach, halfFoot)
                 });
                 skSolve(fsk);
