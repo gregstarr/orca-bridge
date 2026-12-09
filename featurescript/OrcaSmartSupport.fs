@@ -9,9 +9,9 @@ import(path : "onshape/std/common.fs", version : "3132.0");
  *      * Bed coordinate frame + deterministic mid-plane Z-quantization (with firstLayerHeight)
  *      * Extrude-first, edge-aware opOffsetFace (inset from vertical walls, flush/extended on free edges)
  *      * Lower-body obstruction trimming with bottomZGapLayers and floating-island cleanup
- *      * 1-layer slatted top contact rails perpendicular to overhang bridge span
- *      * 2-layer bed flange, vertical collapse C-slit, self-supporting plier pull-tab,
- *        optional multi-material split interface cap, and companion support_blocker
+ *      * Configurable slatted top contact rails perpendicular to overhang bridge span
+ *      * 2-layer bed flange (OUTWARD/INWARD/BOTH), vertical collapse C-slit, self-supporting
+ *        plier pull-tab, optional multi-material split interface cap, and conformal support_blocker
  *      * Automatic orca_config attribute tagging + deterministic naming + viewport diagnostics
  *  - Orca Slicer owns internal hollowing & roof leveling via orca_config:
  *      * wall_loops = 1, bottom_shell_layers = 0, top_shell_layers = solidCapLayers,
@@ -144,7 +144,7 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
             annotation { "Name" : "Side wall faces to brace", "Filter" : EntityType.FACE }
             definition.finWallFaces is Query;
 
-            annotation { "Name" : "Optional contact point on wall", "Filter" : EntityType.VERTEX || BodyType.MATE_CONNECTOR, "MaxNumberOfPicks" : 1 }
+            annotation { "Name" : "Optional contact point(s) on wall", "Filter" : EntityType.VERTEX || BodyType.MATE_CONNECTOR }
             definition.finAnchor is Query;
 
             annotation { "Name" : "Flip outward direction", "Default" : false }
@@ -164,6 +164,19 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
         {
             annotation { "Name" : "XY clearance from vertical walls" }
             isLength(definition.xyClearance, XY_CLEARANCE_BOUNDS);
+
+            annotation { "Name" : "Enable 2-layer base flange", "Default" : true }
+            definition.enableBaseFlange is boolean;
+            if (definition.enableBaseFlange)
+            {
+                if (definition.supportMode == SupportMode.SMART_DRUM)
+                {
+                    annotation { "Name" : "Base flange direction", "Default" : FlangeDirection.OUTWARD }
+                    definition.flangeDirection is FlangeDirection;
+                }
+                annotation { "Name" : "Base flange width" }
+                isLength(definition.flangeWidth, FLANGE_W_BOUNDS);
+            }
         }
 
         if (definition.supportMode == SupportMode.SMART_DRUM)
@@ -203,27 +216,7 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
                 annotation { "Name" : "Fallback rail angle" }
                 isAngle(definition.railAngle, RAIL_ANGLE_BOUNDS);
             }
-        }
 
-        if (definition.supportMode == SupportMode.SMART_DRUM || definition.supportMode == SupportMode.ANTI_WOBBLE_FIN)
-        {
-            annotation { "Name" : "Enable 2-layer base flange", "Default" : true }
-            definition.enableBaseFlange is boolean;
-            if (definition.enableBaseFlange)
-            {
-                if (definition.supportMode == SupportMode.SMART_DRUM)
-                {
-                    annotation { "Name" : "Flange direction", "Default" : FlangeDirection.OUTWARD, "UIHint" : UIHint.HORIZONTAL_ENUM }
-                    definition.flangeDirection is FlangeDirection;
-                }
-
-                annotation { "Name" : "Flange width" }
-                isLength(definition.flangeWidth, FLANGE_W_BOUNDS);
-            }
-        }
-
-        if (definition.supportMode == SupportMode.SMART_DRUM)
-        {
             annotation { "Name" : "Enable vertical collapse C-slit", "Default" : false }
             definition.enableCollapseSlit is boolean;
             if (definition.enableCollapseSlit)
@@ -543,6 +536,109 @@ function buildCoplanarHullBridge(context is Context, id is Id, faces is array, b
     return qCreatedBy(extId, EntityType.BODY);
 }
 
+/**
+ * Guaranteed 2D beveled convex-hull outward pad fallback for curved/concave footprints where opOffsetFace fails.
+ */
+function buildExpandedFootprintPad(context is Context, id is Id, botFaces is array, bedCS is CoordSystem, zBase is ValueWithUnits, expandDist is ValueWithUnits, padH is ValueWithUnits) returns Query
+{
+    var bedPlane = plane(bedCS.origin + bedCS.zAxis * zBase, bedCS.zAxis, bedCS.xAxis);
+    var created = [];
+
+    for (var fIdx = 0; fIdx < size(botFaces); fIdx += 1)
+    {
+        var pts2d = [];
+        var edges = evaluateQuery(context, qAdjacent(botFaces[fIdx], AdjacencyType.EDGE, EntityType.EDGE));
+        for (var e in edges)
+        {
+            var isStraight = false;
+            try silent
+            {
+                var cDef = evCurveDefinition(context, { "edge" : e });
+                if (cDef is Line)
+                {
+                    isStraight = true;
+                }
+            }
+            var steps = isStraight ? 1 : 12;
+            for (var s = 0; s <= steps; s += 1)
+            {
+                try silent
+                {
+                    var p3 = evEdgeTangentLine(context, {
+                        "edge" : e,
+                        "parameter" : s / steps
+                    }).origin;
+                    pts2d = append(pts2d, worldToPlane(bedPlane, p3));
+                }
+            }
+        }
+
+        var hull = convexHull2D(pts2d);
+        var n = size(hull);
+        if (n < 3)
+        {
+            continue;
+        }
+
+        var offsetPts = [];
+        for (var i = 0; i < n; i += 1)
+        {
+            var prev = hull[(i - 1 + n) % n];
+            var cur = hull[i];
+            var nxt = hull[(i + 1) % n];
+            var e1 = cur - prev;
+            var e2 = nxt - cur;
+            if (norm(e1) < 1e-4 * millimeter || norm(e2) < 1e-4 * millimeter)
+            {
+                continue;
+            }
+            var d1 = normalize(e1);
+            var d2 = normalize(e2);
+            // Right-hand outward normals of CCW convex hull edges
+            var n1 = vector(d1[1], -d1[0]);
+            var n2 = vector(d2[1], -d2[0]);
+            var p1 = cur + n1 * expandDist;
+            var p2 = cur + n2 * expandDist;
+            offsetPts = append(offsetPts, p1);
+            if (norm(p2 - p1) > 0.05 * millimeter)
+            {
+                offsetPts = append(offsetPts, p2);
+            }
+        }
+
+        if (size(offsetPts) < 3)
+        {
+            continue;
+        }
+        offsetPts = append(offsetPts, offsetPts[0]);
+
+        try silent
+        {
+            var skId = id + ("padSk_" ~ fIdx);
+            var sk = newSketchOnPlane(context, skId, { "sketchPlane" : bedPlane });
+            skPolyline(sk, "padPoly", { "points" : offsetPts });
+            skSolve(sk);
+            var extId = id + ("padExt_" ~ fIdx);
+            opExtrude(context, extId, {
+                "entities" : qSketchRegion(skId),
+                "direction" : bedCS.zAxis,
+                "endBound" : BoundingType.BLIND,
+                "endDepth" : padH
+            });
+            opDeleteBodies(context, id + ("padSkDel_" ~ fIdx), {
+                "entities" : qCreatedBy(skId, EntityType.BODY)
+            });
+            created = append(created, qCreatedBy(extId, EntityType.BODY));
+        }
+    }
+
+    if (size(created) == 0)
+    {
+        return qNothing();
+    }
+    return qUnion(created);
+}
+
 function createBoxInCS(context is Context, id is Id, cs is CoordSystem, minPt is Vector, maxPt is Vector) returns Query
 {
     var skId = id + "sk";
@@ -818,7 +914,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
 
         // Edge-aware lateral offset: classify every vertical side face via point-in-parent probe
         var wallAdjFaces = [];
-        var freeEdgeFaces = [];
         var allSideFaces = evaluateQuery(context, qOwnedByBody(qUnion(activeSolids), EntityType.FACE));
         var uvSamples = [
             vector(0.25, 0.5),
@@ -860,10 +955,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             {
                 wallAdjFaces = append(wallAdjFaces, sf);
             }
-            else
-            {
-                freeEdgeFaces = append(freeEdgeFaces, sf);
-            }
         }
 
         // Apply -xyClearance to WALL_ADJACENT faces (batch first, face-by-face fallback)
@@ -904,34 +995,7 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
         }
 
-        // Apply +freeEdgeOffset to FREE_EDGE faces
-        if (size(freeEdgeFaces) > 0 && abs(definition.freeEdgeOffset) > 1e-4 * millimeter)
-        {
-            var freeOk = false;
-            try silent
-            {
-                opOffsetFace(context, gid + "offFreeBatch", {
-                    "moveFaces" : qUnion(freeEdgeFaces),
-                    "offsetDistance" : definition.freeEdgeOffset
-                });
-                freeOk = true;
-            }
-            if (!freeOk)
-            {
-                for (var feIdx = 0; feIdx < size(freeEdgeFaces); feIdx += 1)
-                {
-                    try silent
-                    {
-                        opOffsetFace(context, gid + ("offFree_" ~ feIdx), {
-                            "moveFaces" : freeEdgeFaces[feIdx],
-                            "offsetDistance" : definition.freeEdgeOffset
-                        });
-                    }
-                }
-            }
-        }
-
-        // Trim top face(s) down to zSupportTop
+        // Trim top face(s) down to zSupportTop (freeEdgeOffset is deferred until AFTER Step 3 obstruction trimming so it never wraps below the bottom face)
         var topDrop = zOver - zSupportTop;
         if (topDrop > 1e-4 * millimeter)
         {
@@ -1175,6 +1239,100 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             continue;
         }
 
+        // STEP 3A: Apply +freeEdgeOffset AFTER obstruction trimming so it stays strictly above the support's bottom face and never wraps down around the part
+        if (abs(definition.freeEdgeOffset) > 1e-4 * millimeter)
+        {
+            var postSideFaces = evaluateQuery(context, qOwnedByBody(supportQ, EntityType.FACE));
+            var postFreeFaces = [];
+            for (var psf in postSideFaces)
+            {
+                var pfp = evFaceTangentPlane(context, { "face" : psf, "parameter" : vector(0.5, 0.5) });
+                if (abs(dot(pfp.normal, bedCS.zAxis)) > 0.1)
+                {
+                    continue;
+                }
+                var psBox = evBox3d(context, { "topology" : psf, "tight" : true, "cSys" : bedCS });
+                if (psBox.maxCorner[2] < zSupportTop - 0.1 * millimeter)
+                {
+                    continue;
+                }
+                var blockedOut = false;
+                for (var uv in uvSamples)
+                {
+                    var sampleP = evFaceTangentPlane(context, { "face" : psf, "parameter" : uv });
+                    var nH = sampleP.normal - bedCS.zAxis * dot(sampleP.normal, bedCS.zAxis);
+                    if (norm(nH) < 1e-4)
+                    {
+                        continue;
+                    }
+                    var nOut = normalize(nH);
+                    var probeDist = max(0.08 * millimeter, definition.xyClearance + 0.1 * millimeter);
+                    var pTopEdge = sampleP.origin + bedCS.zAxis * (zOver - pointZInCS(sampleP.origin, bedCS));
+                    var pBotEdge = sampleP.origin + bedCS.zAxis * ((psBox.minCorner[2] + 0.15 * millimeter) - pointZInCS(sampleP.origin, bedCS));
+                    var prTop1 = pTopEdge - bedCS.zAxis * (0.05 * millimeter) + nOut * (0.05 * millimeter);
+                    var prTop2 = pTopEdge - bedCS.zAxis * (0.35 * millimeter) + nOut * probeDist;
+                    var prMid = sampleP.origin + nOut * probeDist;
+                    var prBot = pBotEdge + nOut * probeDist;
+                    if (!isQueryEmpty(context, qContainsPoint(allNonSupportQ, prTop1)) ||
+                        !isQueryEmpty(context, qContainsPoint(allNonSupportQ, prTop2)) ||
+                        !isQueryEmpty(context, qContainsPoint(allNonSupportQ, prMid)) ||
+                        !isQueryEmpty(context, qContainsPoint(allNonSupportQ, prBot)))
+                    {
+                        blockedOut = true;
+                        break;
+                    }
+                }
+                if (!blockedOut)
+                {
+                    postFreeFaces = append(postFreeFaces, psf);
+                }
+            }
+
+            if (size(postFreeFaces) > 0)
+            {
+                var freeOk = false;
+                try silent
+                {
+                    opOffsetFace(context, gid + "offFreeBatch", {
+                        "moveFaces" : qUnion(postFreeFaces),
+                        "offsetDistance" : definition.freeEdgeOffset
+                    });
+                    freeOk = true;
+                }
+                if (!freeOk)
+                {
+                    for (var feIdx = 0; feIdx < size(postFreeFaces); feIdx += 1)
+                    {
+                        try silent
+                        {
+                            opOffsetFace(context, gid + ("offFree_" ~ feIdx), {
+                                "moveFaces" : postFreeFaces[feIdx],
+                                "offsetDistance" : definition.freeEdgeOffset
+                            });
+                        }
+                    }
+                }
+                if (definition.freeEdgeOffset > 0 * millimeter && !isQueryEmpty(context, allNonSupportQ))
+                {
+                    try silent
+                    {
+                        opBoolean(context, gid + "freeTrimObs", {
+                            "targets" : supportQ,
+                            "tools" : allNonSupportQ,
+                            "operationType" : BooleanOperationType.SUBTRACTION,
+                            "keepTools" : true
+                        });
+                    }
+                }
+            }
+        }
+
+        supportQ = qBodyType(prismQ, BodyType.SOLID);
+        if (isQueryEmpty(context, supportQ))
+        {
+            continue;
+        }
+
         // STEP 3B: Conformal companion support_blocker (exact shape of support drum, lifted into overhang face)
         if (definition.generateSupportBlocker)
         {
@@ -1291,130 +1449,369 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
         }
 
-        // STEP 5A: 2-Layer Base Flange (at Z = 0)
+        // STEP 5A: Pick best free-edge vertical wall on drum for C-slit and/or Plier Pull-Tab
         var flangeH = flh + lh;
-        var extraInwardPads = [];
+        var minWallH = flangeH;
+        supportQ = qBodyType(prismQ, BodyType.SOLID);
+        var chosenWall = pickBestFreeVerticalWall(context, supportQ, bedCS, allNonSupportQ, minWallH);
+
+        // STEP 5B: 2-Layer Base Flange at drum bottom (works on Z = 0 build plate AND elevated horizontal shelves)
+        var extraFlangeBodies = [];
         if (definition.enableBaseFlange)
         {
-            var botFaces = findHorizontalFacesAtZ(context, supportQ, bedCS, 0 * millimeter, false);
-            if (size(botFaces) > 0)
+            var flBodies = evaluateQuery(context, supportQ);
+            var wantOut = (definition.flangeDirection == FlangeDirection.OUTWARD || definition.flangeDirection == FlangeDirection.BOTH);
+            var wantIn = (definition.flangeDirection == FlangeDirection.INWARD || definition.flangeDirection == FlangeDirection.BOTH);
+            var flObsXY = max(0 * millimeter, definition.xyClearance - 0.02 * millimeter);
+
+            for (var flIdx = 0; flIdx < size(flBodies); flIdx += 1)
             {
-                if (definition.flangeDirection == FlangeDirection.OUTWARD || definition.flangeDirection == FlangeDirection.BOTH)
+                var fb = flBodies[flIdx];
+                var origBox = evBox3d(context, { "topology" : fb, "tight" : true, "cSys" : bedCS });
+                var zBot = origBox.minCorner[2];
+                var botFlangeH = (abs(zBot) < 0.05 * millimeter) ? (flh + lh) : (2 * lh);
+                if (origBox.maxCorner[2] - zBot <= botFlangeH + lh)
                 {
-                    var flExtId = gid + "flangeExt";
-                    opExtrude(context, flExtId, {
-                        "entities" : qUnion(botFaces),
-                        "direction" : bedCS.zAxis,
-                        "endBound" : BoundingType.BLIND,
-                        "endDepth" : flangeH
-                    });
-                    var flangeBody = qCreatedBy(flExtId, EntityType.BODY);
-                    var flSides = [];
-                    for (var ff in evaluateQuery(context, qOwnedByBody(flangeBody, EntityType.FACE)))
+                    continue;
+                }
+
+                var botFaces = findHorizontalFacesAtZ(context, fb, bedCS, zBot, false);
+                if (size(botFaces) == 0)
+                {
+                    // Bottom is sloped/curved rather than a horizontal base face; skip flat flange
+                    continue;
+                }
+
+                var fid = gid + ("fl_" ~ flIdx);
+                var origSpanX = origBox.maxCorner[0] - origBox.minCorner[0];
+                var origSpanY = origBox.maxCorner[1] - origBox.minCorner[1];
+
+                var padQ = qNothing();
+                if (wantOut)
+                {
+                    // Tier 1 & 2: Exact Parasolid opOffsetFace (batch, then face-by-face)
+                    var padExtId = fid + "outExt";
+                    try silent
                     {
-                        var ffp = evFaceTangentPlane(context, { "face" : ff, "parameter" : vector(0.5, 0.5) });
-                        if (abs(dot(ffp.normal, bedCS.zAxis)) < 0.1)
-                        {
-                            flSides = append(flSides, ff);
-                        }
+                        opExtrude(context, padExtId, {
+                            "entities" : qUnion(botFaces),
+                            "direction" : bedCS.zAxis,
+                            "endBound" : BoundingType.BLIND,
+                            "endDepth" : botFlangeH
+                        });
+                        padQ = qCreatedBy(padExtId, EntityType.BODY);
                     }
-                    if (size(flSides) > 0)
+
+                    var didGrow = false;
+                    if (!isQueryEmpty(context, qBodyType(padQ, BodyType.SOLID)))
                     {
-                        var flOffOk = false;
-                        try silent
+                        var padSideFaces = [];
+                        for (var pf in evaluateQuery(context, qOwnedByBody(padQ, EntityType.FACE)))
                         {
-                            opOffsetFace(context, gid + "flOffBatch", {
-                                "moveFaces" : qUnion(flSides),
-                                "offsetDistance" : definition.flangeWidth
-                            });
-                            flOffOk = true;
-                        }
-                        if (!flOffOk)
-                        {
-                            for (var fsIdx = 0; fsIdx < size(flSides); fsIdx += 1)
+                            var pfp = evFaceTangentPlane(context, { "face" : pf, "parameter" : vector(0.5, 0.5) });
+                            if (abs(dot(pfp.normal, bedCS.zAxis)) <= 0.1)
                             {
-                                try silent
+                                padSideFaces = append(padSideFaces, pf);
+                            }
+                        }
+
+                        if (size(padSideFaces) > 0)
+                        {
+                            try silent
+                            {
+                                opOffsetFace(context, fid + "offBatch", {
+                                    "moveFaces" : qUnion(padSideFaces),
+                                    "offsetDistance" : definition.flangeWidth
+                                });
+                            }
+                            var chkBox = evBox3d(context, { "topology" : qBodyType(padQ, BodyType.SOLID), "tight" : true, "cSys" : bedCS });
+                            if ((chkBox.maxCorner[0] - chkBox.minCorner[0]) > origSpanX + 0.1 * millimeter ||
+                                (chkBox.maxCorner[1] - chkBox.minCorner[1]) > origSpanY + 0.1 * millimeter)
+                            {
+                                didGrow = true;
+                            }
+
+                            if (!didGrow)
+                            {
+                                for (var psIdx = 0; psIdx < size(padSideFaces); psIdx += 1)
                                 {
-                                    opOffsetFace(context, gid + ("flOff_" ~ fsIdx), {
-                                        "moveFaces" : flSides[fsIdx],
-                                        "offsetDistance" : definition.flangeWidth
-                                    });
+                                    var faceMoved = false;
+                                    try silent
+                                    {
+                                        opOffsetFace(context, fid + ("offFace_" ~ psIdx), {
+                                            "moveFaces" : padSideFaces[psIdx],
+                                            "offsetDistance" : definition.flangeWidth
+                                        });
+                                        faceMoved = true;
+                                    }
+                                    if (!faceMoved)
+                                    {
+                                        try silent
+                                        {
+                                            opOffsetFace(context, fid + ("offFaceHalf_" ~ psIdx), {
+                                                "moveFaces" : padSideFaces[psIdx],
+                                                "offsetDistance" : definition.flangeWidth * 0.5
+                                            });
+                                        }
+                                    }
+                                }
+                                var chkBox2 = evBox3d(context, { "topology" : qBodyType(padQ, BodyType.SOLID), "tight" : true, "cSys" : bedCS });
+                                if ((chkBox2.maxCorner[0] - chkBox2.minCorner[0]) > origSpanX + 0.1 * millimeter ||
+                                    (chkBox2.maxCorner[1] - chkBox2.minCorner[1]) > origSpanY + 0.1 * millimeter)
+                                {
+                                    didGrow = true;
                                 }
                             }
                         }
                     }
-                    // Keep flange strictly clear of parent/obstructing bodies (+xyClearance)
-                    if (!isQueryEmpty(context, allNonSupportQ))
+
+                    // Tier 3: Guaranteed 2D beveled convex-hull outward pad fallback
+                    if (!didGrow)
+                    {
+                        if (!isQueryEmpty(context, padQ))
+                        {
+                            try silent
+                            {
+                                opDeleteBodies(context, fid + "delUnexp", { "entities" : padQ });
+                            }
+                        }
+                        padQ = buildExpandedFootprintPad(context, fid + "hullPad", botFaces, bedCS, zBot, definition.flangeWidth, botFlangeH);
+                    }
+
+                    // Trim outward flange cleanly away from parent/obstructing walls overlapping [zBot, zBot + botFlangeH]
+                    if (!isQueryEmpty(context, qBodyType(padQ, BodyType.SOLID)) && size(existingNonSupports) > 0)
                     {
                         try silent
                         {
-                            opBoolean(context, gid + "flClear0", {
-                                "targets" : flangeBody,
+                            opBoolean(context, fid + "trimExact", {
+                                "targets" : qBodyType(padQ, BodyType.SOLID),
                                 "tools" : allNonSupportQ,
                                 "operationType" : BooleanOperationType.SUBTRACTION,
                                 "keepTools" : true
                             });
                         }
-                        if (definition.xyClearance > 1e-4 * millimeter)
+                        if (flObsXY > 1e-4 * millimeter && !isQueryEmpty(context, qBodyType(padQ, BodyType.SOLID)))
                         {
-                            var cl = definition.xyClearance;
+                            var pBox = evBox3d(context, { "topology" : qBodyType(padQ, BodyType.SOLID), "tight" : true, "cSys" : bedCS });
+                            for (var obI = 0; obI < size(existingNonSupports); obI += 1)
+                            {
+                                var obB = existingNonSupports[obI];
+                                var obBox = evBox3d(context, { "topology" : obB, "tight" : true, "cSys" : bedCS });
+                                if (obBox.minCorner[2] > zBot + botFlangeH + 0.1 * millimeter ||
+                                    obBox.maxCorner[2] < zBot - 0.05 * millimeter ||
+                                    obBox.maxCorner[0] + flObsXY < pBox.minCorner[0] ||
+                                    obBox.minCorner[0] - flObsXY > pBox.maxCorner[0] ||
+                                    obBox.maxCorner[1] + flObsXY < pBox.minCorner[1] ||
+                                    obBox.minCorner[1] - flObsXY > pBox.maxCorner[1])
+                                {
+                                    continue;
+                                }
+                                try silent
+                                {
+                                    var cPatId = fid + ("flClr_" ~ obI);
+                                    opPattern(context, cPatId, {
+                                        "entities" : obB,
+                                        "transforms" : [
+                                            transform(bedCS.xAxis * flObsXY),
+                                            transform(-bedCS.xAxis * flObsXY),
+                                            transform(yAxis(bedCS) * flObsXY),
+                                            transform(-yAxis(bedCS) * flObsXY)
+                                        ],
+                                        "instanceNames" : ["px", "nx", "py", "ny"]
+                                    });
+                                    opBoolean(context, fid + ("flClrSub_" ~ obI), {
+                                        "targets" : qBodyType(padQ, BodyType.SOLID),
+                                        "tools" : qCreatedBy(cPatId, EntityType.BODY),
+                                        "operationType" : BooleanOperationType.SUBTRACTION,
+                                        "keepTools" : false
+                                    });
+                                }
+                            }
+                        }
+
+                        // Remove disconnected flange fragments no longer touching the drum
+                        var padFrags = evaluateQuery(context, qBodyType(padQ, BodyType.SOLID));
+                        for (var pfI = 0; pfI < size(padFrags); pfI += 1)
+                        {
                             try silent
                             {
-                                var flPatId = gid + "flClPat";
-                                opPattern(context, flPatId, {
-                                    "entities" : allNonSupportQ,
-                                    "transforms" : [
-                                        transform(bedCS.xAxis * cl),
-                                        transform(-bedCS.xAxis * cl),
-                                        transform(yAxis(bedCS) * cl),
-                                        transform(-yAxis(bedCS) * cl)
-                                    ],
-                                    "instanceNames" : ["fxp", "fxn", "fyp", "fyn"]
-                                });
-                                opBoolean(context, gid + "flClearXY", {
-                                    "targets" : flangeBody,
-                                    "tools" : qCreatedBy(flPatId, EntityType.BODY),
-                                    "operationType" : BooleanOperationType.SUBTRACTION,
-                                    "keepTools" : false
-                                });
+                                var dFrag = evDistance(context, { "side0" : padFrags[pfI], "side1" : fb }).distance;
+                                if (dFrag > 0.05 * millimeter)
+                                {
+                                    opDeleteBodies(context, fid + ("delFrag_" ~ pfI), { "entities" : padFrags[pfI] });
+                                }
                             }
                         }
                     }
+                }
+                else
+                {
+                    // INWARD only: start from exact footprint extruded botFlangeH tall
+                    var inExtId = fid + "inExt";
                     try silent
                     {
-                        opBoolean(context, gid + "flUnion", {
-                            "tools" : qUnion([supportQ, flangeBody]),
-                            "operationType" : BooleanOperationType.UNION
+                        opExtrude(context, inExtId, {
+                            "entities" : qUnion(botFaces),
+                            "direction" : bedCS.zAxis,
+                            "endBound" : BoundingType.BLIND,
+                            "endDepth" : botFlangeH
                         });
+                        padQ = qCreatedBy(inExtId, EntityType.BODY);
                     }
                 }
 
-                // Inward 2-layer adhesion floor (separate solid tagged bottom_shell_layers = 2 so drum stays hollow above)
-                if (definition.flangeDirection == FlangeDirection.INWARD || definition.flangeDirection == FlangeDirection.BOTH)
+                padQ = qBodyType(padQ, BodyType.SOLID);
+                if (isQueryEmpty(context, padQ))
                 {
-                    var inExtId = gid + "inFlangeExt";
-                    opExtrude(context, inExtId, {
-                        "entities" : qUnion(botFaces),
-                        "direction" : bedCS.zAxis,
-                        "endBound" : BoundingType.BLIND,
-                        "endDepth" : flangeH
-                    });
-                    extraInwardPads = append(extraInwardPads, qCreatedBy(inExtId, EntityType.BODY));
+                    continue;
+                }
+
+                if (!wantIn)
+                {
+                    // OUTWARD only: union directly into drum body (top face at zBot+botFlangeH slices solid via top_shell_layers while center stays hollow!)
+                    var uOk = false;
+                    try silent
+                    {
+                        opBoolean(context, fid + "flUnion", {
+                            "tools" : qUnion([fb, padQ]),
+                            "operationType" : BooleanOperationType.UNION
+                        });
+                        uOk = true;
+                    }
+                    if (!uOk)
+                    {
+                        // If coplanar union ever fails, trim bottom botFlangeH off drum and keep flange as non-overlapping solid base
+                        try silent
+                        {
+                            var trimBotCut = createBoxInCS(
+                                context,
+                                fid + "fbTrim",
+                                bedCS,
+                                vector(origBox.minCorner[0] - 2 * millimeter, origBox.minCorner[1] - 2 * millimeter, zBot - 0.5 * millimeter),
+                                vector(origBox.maxCorner[0] + 2 * millimeter, origBox.maxCorner[1] + 2 * millimeter, zBot + botFlangeH)
+                            );
+                            opBoolean(context, fid + "fbTrimSub", {
+                                "targets" : fb,
+                                "tools" : trimBotCut,
+                                "operationType" : BooleanOperationType.SUBTRACTION,
+                                "keepTools" : false
+                            });
+                        }
+                        extraFlangeBodies = append(extraFlangeBodies, padQ);
+                    }
+                }
+                else
+                {
+                    // INWARD or BOTH: carve hollow center inset by flangeWidth, trim bottom botFlangeH off drum (zero overlap), tag solid 2-layer ring
+                    var holeId = fid + "holeExt";
+                    try silent
+                    {
+                        opExtrude(context, holeId, {
+                            "entities" : qUnion(botFaces),
+                            "direction" : bedCS.zAxis,
+                            "endBound" : BoundingType.BLIND,
+                            "endDepth" : botFlangeH + 0.5 * millimeter
+                        });
+                        var holeQ = qCreatedBy(holeId, EntityType.BODY);
+                        var hSideFaces = [];
+                        for (var hf in evaluateQuery(context, qOwnedByBody(holeQ, EntityType.FACE)))
+                        {
+                            var hfp = evFaceTangentPlane(context, { "face" : hf, "parameter" : vector(0.5, 0.5) });
+                            if (abs(dot(hfp.normal, bedCS.zAxis)) <= 0.1)
+                            {
+                                hSideFaces = append(hSideFaces, hf);
+                            }
+                        }
+                        var shrank = false;
+                        if (size(hSideFaces) > 0)
+                        {
+                            try silent
+                            {
+                                opOffsetFace(context, fid + "holeBatch", {
+                                    "moveFaces" : qUnion(hSideFaces),
+                                    "offsetDistance" : -definition.flangeWidth
+                                });
+                            }
+                            if (!isQueryEmpty(context, qBodyType(holeQ, BodyType.SOLID)))
+                            {
+                                var hBox = evBox3d(context, { "topology" : qBodyType(holeQ, BodyType.SOLID), "tight" : true, "cSys" : bedCS });
+                                if ((hBox.maxCorner[0] - hBox.minCorner[0]) < origSpanX - 0.2 * millimeter ||
+                                    (hBox.maxCorner[1] - hBox.minCorner[1]) < origSpanY - 0.2 * millimeter)
+                                {
+                                    shrank = true;
+                                }
+                            }
+                            if (!shrank && !isQueryEmpty(context, qBodyType(holeQ, BodyType.SOLID)))
+                            {
+                                for (var hsIdx = 0; hsIdx < size(hSideFaces); hsIdx += 1)
+                                {
+                                    try silent
+                                    {
+                                        opOffsetFace(context, fid + ("holeFace_" ~ hsIdx), {
+                                            "moveFaces" : hSideFaces[hsIdx],
+                                            "offsetDistance" : -definition.flangeWidth
+                                        });
+                                    }
+                                }
+                                if (!isQueryEmpty(context, qBodyType(holeQ, BodyType.SOLID)))
+                                {
+                                    var hBox2 = evBox3d(context, { "topology" : qBodyType(holeQ, BodyType.SOLID), "tight" : true, "cSys" : bedCS });
+                                    if ((hBox2.maxCorner[0] - hBox2.minCorner[0]) < origSpanX - 0.2 * millimeter ||
+                                        (hBox2.maxCorner[1] - hBox2.minCorner[1]) < origSpanY - 0.2 * millimeter)
+                                    {
+                                        shrank = true;
+                                    }
+                                }
+                            }
+                        }
+                        if (shrank && !isQueryEmpty(context, qBodyType(holeQ, BodyType.SOLID)))
+                        {
+                            opBoolean(context, fid + "holeSub", {
+                                "targets" : padQ,
+                                "tools" : qBodyType(holeQ, BodyType.SOLID),
+                                "operationType" : BooleanOperationType.SUBTRACTION,
+                                "keepTools" : false
+                            });
+                        }
+                        else if (!isQueryEmpty(context, holeQ))
+                        {
+                            opDeleteBodies(context, fid + "holeDel", { "entities" : holeQ });
+                        }
+                    }
+
+                    // Trim bottom botFlangeH off drum so drum rests flush on top of SUP_Flange with zero overlap
+                    try silent
+                    {
+                        var drumBotCut = createBoxInCS(
+                            context,
+                            fid + "drumBotCut",
+                            bedCS,
+                            vector(origBox.minCorner[0] - 2 * millimeter, origBox.minCorner[1] - 2 * millimeter, zBot - 0.5 * millimeter),
+                            vector(origBox.maxCorner[0] + 2 * millimeter, origBox.maxCorner[1] + 2 * millimeter, zBot + botFlangeH)
+                        );
+                        opBoolean(context, fid + "drumBotSub", {
+                            "targets" : fb,
+                            "tools" : drumBotCut,
+                            "operationType" : BooleanOperationType.SUBTRACTION,
+                            "keepTools" : false
+                        });
+                    }
+                    extraFlangeBodies = append(extraFlangeBodies, padQ);
                 }
             }
         }
 
         supportQ = qBodyType(prismQ, BodyType.SOLID);
 
-        // Find best free-edge vertical wall on drum for C-slit and/or Plier Pull-Tab
-        var chosenWall = pickBestFreeVerticalWall(context, supportQ, bedCS, allNonSupportQ, flangeH);
-
-        // STEP 5B: Vertical Collapse C-Slit (executed AFTER base flange so it cuts through flange too)
+        // STEP 5C: Vertical Collapse C-Slit (stops above base flange and below solid cap)
         if (definition.enableCollapseSlit)
         {
             var capStopLayers = max(definition.solidCapLayers, definition.enableSlattedTop ? (definition.railLayers + 1) : 0);
             var zSlitTop = zSupportTop - capStopLayers * lh;
-            if (zSlitTop <= flangeH + lh)
+            var drumMinZ = evBox3d(context, { "topology" : supportQ, "tight" : true, "cSys" : bedCS }).minCorner[2];
+            var slitFlangeH = (abs(drumMinZ) < 0.05 * millimeter) ? (flh + lh) : (2 * lh);
+            var zSlitBot = definition.enableBaseFlange ? (drumMinZ + slitFlangeH) : (drumMinZ - 0.5 * millimeter);
+            if (zSlitTop <= zSlitBot + lh)
             {
                 reportFeatureWarning(context, id, "Support drum is too short for a collapse C-slit below the solid cap.");
             }
@@ -1426,7 +1823,7 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                     var locPt = evaluatePointQuery(context, definition.slitLocation);
                     if (locPt != undefined)
                     {
-                        var nearWall = findNearestVerticalWall(context, supportQ, bedCS, locPt, flangeH);
+                        var nearWall = findNearestVerticalWall(context, supportQ, bedCS, locPt, minWallH);
                         if (nearWall != undefined)
                         {
                             slitFaceInfo = nearWall;
@@ -1436,7 +1833,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                 if (slitFaceInfo != undefined)
                 {
                     var outDir = slitFaceInfo.outDir;
-                    var tanDir = normalize(cross(bedCS.zAxis, outDir));
                     var wallPt = slitFaceInfo.point;
                     var slitCS = coordSystem(
                         wallPt - bedCS.zAxis * pointZInCS(wallPt, bedCS),
@@ -1444,13 +1840,13 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                         bedCS.zAxis
                     );
                     var cutIn = max(3 * lw, 2.5 * millimeter);
-                    var cutOut = (definition.enableBaseFlange ? definition.flangeWidth : 0 * millimeter) + 3.0 * millimeter;
+                    var cutOut = 3.0 * millimeter;
                     var halfW = definition.slitWidth / 2;
                     var slitCutter = createBoxInCS(
                         context,
                         gid + "slitCut",
                         slitCS,
-                        vector(-cutIn, -halfW, -0.5 * millimeter),
+                        vector(-cutIn, -halfW, zSlitBot),
                         vector(cutOut, halfW, zSlitTop)
                     );
                     try silent
@@ -1466,14 +1862,14 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
         }
 
-        // STEP 5C: Self-Supporting Plier Pull-Tab (45-deg chamfered underside so it prints cleanly)
+        // STEP 5D: Self-Supporting Plier Pull-Tab (45-deg chamfered underside so it prints cleanly)
         if (definition.enablePullTab && chosenWall != undefined)
         {
             var tabH = max(2.2 * millimeter, 6 * lh);
             var tabLen = 5.0 * millimeter;
             var tabW = 6.0 * millimeter;
             var zTabMax = zSupportTop - definition.solidCapLayers * lh - 1.0 * millimeter;
-            var zTabBot = max(flangeH + 1.0 * millimeter, min(zTabMax - tabH - tabLen, zSupportTop * 0.35));
+            var zTabBot = max(minWallH + 1.0 * millimeter, min(zTabMax - tabH - tabLen, zSupportTop * 0.35));
             if (zTabBot + tabH + tabLen <= zSupportTop - lh)
             {
                 var outDir = chosenWall.outDir;
@@ -1534,7 +1930,31 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
         }
 
-        // STEP 5D: Optional Multi-Material Split Interface Cap (top 2 * layerHeight)
+        // Tag any non-overlapping INWARD / BOTH 2-layer solid base flange rings
+        if (size(extraFlangeBodies) > 0)
+        {
+            var flangeColor = color(0.95, 0.42, 0.0, 0.55);
+            var flangeCfg = {
+                "subtype" : "normal_part",
+                "wall_loops" : "1",
+                "bottom_shell_layers" : "2",
+                "top_shell_layers" : "2",
+                "sparse_infill_density" : "100%",
+                "enable_support" : "0",
+                "orca_support_role" : "base_flange"
+            };
+            var flTagIdx = 0;
+            for (var efQ in extraFlangeBodies)
+            {
+                for (var efSolid in evaluateQuery(context, qBodyType(efQ, BodyType.SOLID)))
+                {
+                    flTagIdx += 1;
+                    tagSupportBody(context, efSolid, "base_flange", flangeCfg, "SUP_Flange_" ~ (drumCounter + flTagIdx), flangeColor);
+                }
+            }
+        }
+
+        // STEP 5E: Optional Multi-Material Split Interface Cap (top 2 * layerHeight) & Orca Tagging
         var finalBodies = evaluateQuery(context, qBodyType(prismQ, BodyType.SOLID));
         var drumColor = color(1.0, 0.55, 0.0, 0.45);
         var capColor = color(0.88, 0.18, 0.72, 0.55);
@@ -1559,9 +1979,9 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             // Slenderness diagnostic warning
             var height = bodyBox.maxCorner[2] - bodyBox.minCorner[2];
             var minXY = min(bodyBox.maxCorner[0] - bodyBox.minCorner[0], bodyBox.maxCorner[1] - bodyBox.minCorner[1]);
-            if (minXY > 1e-4 * millimeter && (height / minXY) > 6.0)
+            if (minXY > 1e-4 * millimeter && (height / minXY) > 6.0 && !definition.enableBaseFlange)
             {
-                reportFeatureWarning(context, id, "SUP_Drum_" ~ drumCounter ~ " is slender (height/width > 6.0). Enable Base Flange or increase Wall Loops.");
+                reportFeatureWarning(context, id, "SUP_Drum_" ~ drumCounter ~ " is slender (height/width > 6.0). Consider enabling the 2-layer base flange.");
             }
 
             // Debug highlight top contact rails in green
@@ -1626,21 +2046,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             }
 
             tagSupportBody(context, bodyQ, "smart_drum", drumCfg, "SUP_Drum_" ~ drumCounter, drumColor);
-        }
-
-        // Tag inward 2-layer adhesion pads if generated
-        for (var pIdx = 0; pIdx < size(extraInwardPads); pIdx += 1)
-        {
-            var padCfg = {
-                "subtype" : "normal_part",
-                "wall_loops" : "1",
-                "bottom_shell_layers" : "2",
-                "top_shell_layers" : "2",
-                "sparse_infill_density" : "100%",
-                "enable_support" : "0",
-                "orca_support_role" : "base_pad"
-            };
-            tagSupportBody(context, extraInwardPads[pIdx], "base_pad", padCfg, "SUP_Pad_" ~ g ~ "_" ~ (pIdx + 1), drumColor);
         }
     }
 }
@@ -1798,7 +2203,7 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
     var lw = definition.lineWidth;
     var finT = lw * definition.finLineMultiple;
     var finColor = color(1.0, 0.55, 0.0, 0.45);
-    var anchorPt = (!isQueryEmpty(context, definition.finAnchor)) ? evaluatePointQuery(context, definition.finAnchor) : undefined;
+    var anchorQueries = evaluateQuery(context, definition.finAnchor);
     var finCounter = 0;
 
     for (var i = 0; i < size(faces); i += 1)
@@ -1814,239 +2219,369 @@ function buildAntiWobbleFin(context is Context, id is Id, definition is map, bed
         }
         if (zTop <= flh + lh * 2)
         {
+            reportFeatureWarning(context, id, "Skipped side wall face #" ~ (i + 1) ~ " (too short for an anti-wobble fin).");
             continue;
         }
 
-        // Evaluate contact point & true horizontal outward normal (supports curved walls!)
-        var contactPlane = evFaceTangentPlane(context, { "face" : face, "parameter" : vector(0.5, 0.5) });
-        if (anchorPt != undefined)
+        // Analytical surface detection so cylindrical faces work cleanly at any angle or contact point
+        var midPlane = evFaceTangentPlane(context, { "face" : face, "parameter" : vector(0.5, 0.5) });
+        var surfDef = undefined;
+        try silent
         {
-            try silent
+            surfDef = evSurfaceDefinition(context, { "face" : face });
+        }
+        var isCyl = (surfDef != undefined && surfDef is Cylinder);
+        var cylSign = 1;
+        var cylRad = 10.0 * millimeter;
+        if (isCyl)
+        {
+            cylRad = surfDef.radius;
+            var cOrg = surfDef.coordSystem.origin;
+            var cAxis = normalize(surfDef.coordSystem.zAxis);
+            var midV = (midPlane.origin - cOrg) - cAxis * dot(midPlane.origin - cOrg, cAxis);
+            if (norm(midV) > 1e-4 * millimeter)
             {
-                var dRes = evDistance(context, { "side0" : anchorPt, "side1" : face });
-                contactPlane = evFaceTangentPlane(context, { "face" : face, "parameter" : dRes.sides[1].parameter });
+                cylSign = (dot(midPlane.normal, midV) >= 0) ? 1 : -1;
             }
         }
-        var nHoriz = contactPlane.normal - bedCS.zAxis * dot(contactPlane.normal, bedCS.zAxis);
-        var outDir = (norm(nHoriz) > 1e-4) ? normalize(nHoriz) : bedCS.xAxis;
-        if (definition.finFlipOutward)
+
+        // Build list of (contactPt, rawNormal) targets — 1 per anchor if provided, else 1 at face midpoint
+        var targets = [];
+        if (size(anchorQueries) > 0)
         {
-            outDir = -outDir;
-        }
-        // Right-handed frame where local X = outDir, local Y = +bedCS.zAxis, normal = cross(outDir, +Z)
-        var sideDir = normalize(cross(outDir, bedCS.zAxis));
-
-        var reach = definition.finReach;
-        var xyGap = definition.xyClearance;
-        var basePt = contactPlane.origin - bedCS.zAxis * pointZInCS(contactPlane.origin, bedCS);
-        var finPlane = plane(basePt - sideDir * (finT / 2), sideDir, outDir);
-
-        // Extend inward deeply enough to span curved walls, then conformally trim and discard any pass-through piece
-        var inwardReach = 6.0 * millimeter;
-        if (!isQueryEmpty(context, owner))
-        {
-            var obb = evBox3d(context, { "topology" : owner, "tight" : true, "cSys" : coordSystem(basePt, outDir, bedCS.zAxis) });
-            inwardReach = max(4.0 * millimeter, min(30.0 * millimeter, -obb.minCorner[0] + 1.0 * millimeter));
-        }
-        var tipDepth = max(2.0 * millimeter, finT * 2);
-        var footLip = min(1.6 * millimeter, zTop * 0.25);
-
-        var skId = id + ("awSk_" ~ i);
-        var sk = newSketchOnPlane(context, skId, { "sketchPlane" : finPlane });
-        var pts = [
-            vector(-inwardReach, 0 * millimeter),
-            vector(reach, 0 * millimeter),
-            vector(reach, footLip),
-            vector(xyGap + tipDepth, zTop),
-            vector(-inwardReach, zTop),
-            vector(-inwardReach, 0 * millimeter)
-        ];
-        skPolyline(sk, "finPoly", { "points" : pts });
-        skSolve(sk);
-
-        var extId = id + ("awExt_" ~ i);
-        opExtrude(context, extId, {
-            "entities" : qSketchRegion(skId),
-            "direction" : sideDir,
-            "endBound" : BoundingType.BLIND,
-            "endDepth" : finT
-        });
-        opDeleteBodies(context, id + ("awSkDel_" ~ i), {
-            "entities" : qCreatedBy(skId, EntityType.BODY)
-        });
-        var finBody = qCreatedBy(extId, EntityType.BODY);
-
-        // Conformally subtract owner + outward-shifted owner copy so fin hugs curved walls with exact xyGap
-        if (!isQueryEmpty(context, owner))
-        {
-            try silent
+            for (var aIdx = 0; aIdx < size(anchorQueries); aIdx += 1)
             {
-                opBoolean(context, id + ("awTrim0_" ~ i), {
-                    "targets" : finBody,
-                    "tools" : owner,
-                    "operationType" : BooleanOperationType.SUBTRACTION,
-                    "keepTools" : true
-                });
-            }
-            if (xyGap > 1e-4 * millimeter)
-            {
+                var aq = anchorQueries[aIdx];
+                var pt = evaluatePointQuery(context, aq);
+                if (pt == undefined)
+                {
+                    continue;
+                }
+                var mc = undefined;
                 try silent
                 {
-                    var gPatId = id + ("awGapPat_" ~ i);
-                    opPattern(context, gPatId, {
-                        "entities" : owner,
-                        "transforms" : [transform(outDir * xyGap)],
-                        "instanceNames" : ["g_" ~ i]
-                    });
-                    opBoolean(context, id + ("awTrimG_" ~ i), {
-                        "targets" : finBody,
-                        "tools" : qCreatedBy(gPatId, EntityType.BODY),
-                        "operationType" : BooleanOperationType.SUBTRACTION,
-                        "keepTools" : false
+                    mc = evMateConnector(context, { "mateConnector" : aq });
+                }
+
+                if (isCyl)
+                {
+                    var cOrg = surfDef.coordSystem.origin;
+                    var cAxis = normalize(surfDef.coordSystem.zAxis);
+                    var rel = pt - cOrg;
+                    var axial = cAxis * dot(rel, cAxis);
+                    var vRad = rel - axial;
+                    var radDir = undefined;
+                    if (norm(vRad) > 1e-4 * millimeter)
+                    {
+                        radDir = normalize(vRad);
+                    }
+                    else if (mc != undefined)
+                    {
+                        // Mate connector sits on the cylinder center axis — use its X axis as radial direction
+                        var mcX = mc.xAxis - cAxis * dot(mc.xAxis, cAxis);
+                        if (norm(mcX) > 1e-4)
+                        {
+                            radDir = normalize(mcX);
+                        }
+                    }
+                    if (radDir == undefined)
+                    {
+                        var midV = (midPlane.origin - cOrg) - cAxis * dot(midPlane.origin - cOrg, cAxis);
+                        radDir = (norm(midV) > 1e-4 * millimeter) ? normalize(midV) : bedCS.xAxis;
+                    }
+                    var onCylPt = cOrg + axial + radDir * cylRad;
+                    targets = append(targets, {
+                        "point" : onCylPt,
+                        "normal" : radDir * cylSign
                     });
                 }
-            }
-
-            // CRITICAL FOR CURVED/THIN WALLS: keep ONLY the outer piece touching x = reach (delete any far-side pass-through)
-            var finCS = coordSystem(basePt, outDir, bedCS.zAxis);
-            var pieces = evaluateQuery(context, qBodyType(finBody, BodyType.SOLID));
-            for (var pI = 0; pI < size(pieces); pI += 1)
-            {
-                var pbb = evBox3d(context, { "topology" : pieces[pI], "tight" : true, "cSys" : finCS });
-                if (pbb.maxCorner[0] < reach - 1.0 * millimeter)
+                else
                 {
+                    var hitPt = midPlane.origin;
+                    var hitNorm = midPlane.normal;
                     try silent
                     {
-                        opDeleteBodies(context, id + ("awDelFar_" ~ i ~ "_" ~ pI), {
-                            "entities" : pieces[pI]
-                        });
+                        var dRes = evDistance(context, { "side0" : pt, "side1" : face });
+                        hitPt = dRes.sides[1].point;
+                        if (dRes.sides[1].parameter is Vector)
+                        {
+                            var tp = evFaceTangentPlane(context, { "face" : face, "parameter" : dRes.sides[1].parameter });
+                            hitPt = tp.origin;
+                            hitNorm = tp.normal;
+                        }
                     }
+                    targets = append(targets, {
+                        "point" : hitPt,
+                        "normal" : hitNorm
+                    });
                 }
             }
         }
-
-        finBody = qBodyType(finBody, BodyType.SOLID);
-        if (isQueryEmpty(context, finBody))
+        else
         {
-            continue;
-        }
-
-        // Conformal snap-off micro tear-tabs spaced every finTabPitch in Z (each trimmed strictly to owner so it kisses curves)
-        var tabH = max(0.40 * millimeter, 2 * lh);
-        var zTab = definition.finTabPitch;
-        var tabIdx = 0;
-        while (zTab < zTop - 1.0 * millimeter && tabIdx < 25)
-        {
-            try silent
+            var defPt = midPlane.origin;
+            var defNorm = midPlane.normal;
+            // Handle horizontal cylinder whose UV midpoint normal points straight +Z / -Z
+            if (isCyl)
             {
-                var tSkId = id + ("awTabSk_" ~ i ~ "_" ~ tabIdx);
-                var tsk = newSketchOnPlane(context, tSkId, { "sketchPlane" : finPlane });
-                skRectangle(tsk, "tRect", {
-                    "firstCorner" : vector(-inwardReach, zTab),
-                    "secondCorner" : vector(xyGap + tipDepth * 0.8, zTab + tabH)
-                });
-                skSolve(tsk);
-                var tExtId = id + ("awTabExt_" ~ i ~ "_" ~ tabIdx);
-                opExtrude(context, tExtId, {
-                    "entities" : qSketchRegion(tSkId),
-                    "direction" : sideDir,
-                    "endBound" : BoundingType.BLIND,
-                    "endDepth" : finT
-                });
-                opDeleteBodies(context, id + ("awTabSkDel_" ~ i ~ "_" ~ tabIdx), {
-                    "entities" : qCreatedBy(tSkId, EntityType.BODY)
-                });
-                var tabQ = qCreatedBy(tExtId, EntityType.BODY);
-                if (!isQueryEmpty(context, owner))
+                var nTest = defNorm - bedCS.zAxis * dot(defNorm, bedCS.zAxis);
+                if (norm(nTest) < 0.15)
                 {
-                    opBoolean(context, id + ("awTabSub_" ~ i ~ "_" ~ tabIdx), {
-                        "targets" : tabQ,
-                        "tools" : owner,
-                        "operationType" : BooleanOperationType.SUBTRACTION,
-                        "keepTools" : true
-                    });
-                }
-                // Keep only the tab fragment touching the outer fin body
-                var tabPieces = evaluateQuery(context, qBodyType(tabQ, BodyType.SOLID));
-                for (var tpI = 0; tpI < size(tabPieces); tpI += 1)
-                {
-                    var dTab = evDistance(context, { "side0" : tabPieces[tpI], "side1" : finBody }).distance;
-                    if (dTab > 0.05 * millimeter)
+                    var cOrg = surfDef.coordSystem.origin;
+                    var cAxis = normalize(surfDef.coordSystem.zAxis);
+                    var perpXY = cross(cAxis, bedCS.zAxis);
+                    if (norm(perpXY) > 1e-4)
                     {
-                        opDeleteBodies(context, id + ("awTabDelFar_" ~ i ~ "_" ~ tabIdx ~ "_" ~ tpI), {
-                            "entities" : tabPieces[tpI]
-                        });
+                        var radDir = normalize(perpXY);
+                        var axial = cAxis * dot(midPlane.origin - cOrg, cAxis);
+                        defPt = cOrg + axial + radDir * cylRad;
+                        defNorm = radDir * cylSign;
                     }
                 }
-                var goodTabs = qBodyType(tabQ, BodyType.SOLID);
-                if (!isQueryEmpty(context, goodTabs))
-                {
-                    opBoolean(context, id + ("awTabUnion_" ~ i ~ "_" ~ tabIdx), {
-                        "tools" : qUnion([finBody, goodTabs]),
-                        "operationType" : BooleanOperationType.UNION
-                    });
-                }
             }
-            zTab += definition.finTabPitch;
-            tabIdx += 1;
+            targets = append(targets, {
+                "point" : defPt,
+                "normal" : defNorm
+            });
         }
 
-        // Optional 2-layer bed adhesion foot
-        if (definition.enableBaseFlange)
+        for (var tIdx = 0; tIdx < size(targets); tIdx += 1)
         {
-            var flangeH = flh + lh;
-            var fSkId = id + ("awFootSk_" ~ i);
-            var footPlane = plane(basePt, bedCS.zAxis, outDir);
-            var fsk = newSketchOnPlane(context, fSkId, { "sketchPlane" : footPlane });
-            var halfFoot = definition.flangeWidth + finT / 2;
-            skRectangle(fsk, "footRect", {
-                "firstCorner" : vector(xyGap + 0.2 * millimeter, -halfFoot),
-                "secondCorner" : vector(reach, halfFoot)
-            });
-            skSolve(fsk);
-            var fExtId = id + ("awFootExt_" ~ i);
-            opExtrude(context, fExtId, {
-                "entities" : qSketchRegion(fSkId),
-                "direction" : bedCS.zAxis,
+            var tid = id + ("fin_" ~ i ~ "_" ~ tIdx);
+            var tgt = targets[tIdx];
+            var nHoriz = tgt.normal - bedCS.zAxis * dot(tgt.normal, bedCS.zAxis);
+            if (norm(nHoriz) < 1e-4)
+            {
+                reportFeatureWarning(context, id, "Skipped contact target with purely vertical normal.");
+                continue;
+            }
+            var outDir = normalize(nHoriz);
+            if (definition.finFlipOutward)
+            {
+                outDir = -outDir;
+            }
+            // Right-handed frame where local X = outDir, local Y = +bedCS.zAxis, normal = cross(outDir, +Z)
+            var sideDir = normalize(cross(outDir, bedCS.zAxis));
+
+            var reach = definition.finReach;
+            var xyGap = definition.xyClearance;
+            var basePt = tgt.point - bedCS.zAxis * pointZInCS(tgt.point, bedCS);
+            var finPlane = plane(basePt - sideDir * (finT / 2), sideDir, outDir);
+
+            // Shallow inward reach so we conform cleanly to curved walls without stabbing through cylinders/pipes
+            var inwardReach = isCyl ? max(1.2 * millimeter, min(3.5 * millimeter, cylRad * 0.45)) : 3.5 * millimeter;
+            var tipDepth = max(2.0 * millimeter, finT * 2);
+            var footLip = min(1.6 * millimeter, zTop * 0.25);
+
+            var skId = tid + "sk";
+            var sk = newSketchOnPlane(context, skId, { "sketchPlane" : finPlane });
+            var pts = [
+                vector(-inwardReach, 0 * millimeter),
+                vector(reach, 0 * millimeter),
+                vector(reach, footLip),
+                vector(xyGap + tipDepth, zTop),
+                vector(-inwardReach, zTop),
+                vector(-inwardReach, 0 * millimeter)
+            ];
+            skPolyline(sk, "finPoly", { "points" : pts });
+            skSolve(sk);
+
+            var extId = tid + "ext";
+            opExtrude(context, extId, {
+                "entities" : qSketchRegion(skId),
+                "direction" : sideDir,
                 "endBound" : BoundingType.BLIND,
-                "endDepth" : flangeH
+                "endDepth" : finT
             });
-            opDeleteBodies(context, id + ("awFootSkDel_" ~ i), {
-                "entities" : qCreatedBy(fSkId, EntityType.BODY)
+            opDeleteBodies(context, tid + "skDel", {
+                "entities" : qCreatedBy(skId, EntityType.BODY)
             });
-            var footQ = qCreatedBy(fExtId, EntityType.BODY);
+            var finBody = qCreatedBy(extId, EntityType.BODY);
+
+            // Conformally subtract owner + outward-shifted owner copy so fin hugs curved/cylindrical walls with exact xyGap
             if (!isQueryEmpty(context, owner))
             {
                 try silent
                 {
-                    opBoolean(context, id + ("awFootClear_" ~ i), {
-                        "targets" : footQ,
+                    opBoolean(context, tid + "trim0", {
+                        "targets" : finBody,
                         "tools" : owner,
                         "operationType" : BooleanOperationType.SUBTRACTION,
                         "keepTools" : true
                     });
                 }
-            }
-            try silent
-            {
-                opBoolean(context, id + ("awFootUnion_" ~ i), {
-                    "tools" : qUnion([finBody, footQ]),
-                    "operationType" : BooleanOperationType.UNION
-                });
-            }
-        }
+                if (xyGap > 1e-4 * millimeter)
+                {
+                    try silent
+                    {
+                        var gPatId = tid + "gapPat";
+                        opPattern(context, gPatId, {
+                            "entities" : owner,
+                            "transforms" : [transform(outDir * xyGap)],
+                            "instanceNames" : ["g"]
+                        });
+                        opBoolean(context, tid + "trimG", {
+                            "targets" : finBody,
+                            "tools" : qCreatedBy(gPatId, EntityType.BODY),
+                            "operationType" : BooleanOperationType.SUBTRACTION,
+                            "keepTools" : false
+                        });
+                    }
+                }
 
-        finCounter += 1;
-        var finCfg = {
-            "subtype" : "normal_part",
-            "wall_loops" : toString(round(definition.finLineMultiple)),
-            "bottom_shell_layers" : "2",
-            "top_shell_layers" : "2",
-            "sparse_infill_density" : "0%",
-            "enable_support" : "0",
-            "orca_support_role" : "anti_wobble_fin"
-        };
-        tagSupportBody(context, qBodyType(finBody, BodyType.SOLID), "anti_wobble_fin", finCfg, "SUP_Fin_" ~ finCounter, finColor);
+                // Discard only stray inward slivers behind the wall (safe even if a base collar trims outer reach)
+                var finCS = coordSystem(basePt, outDir, bedCS.zAxis);
+                var pieces = evaluateQuery(context, qBodyType(finBody, BodyType.SOLID));
+                for (var pI = 0; pI < size(pieces); pI += 1)
+                {
+                    var pbb = evBox3d(context, { "topology" : pieces[pI], "tight" : true, "cSys" : finCS });
+                    if (pbb.maxCorner[0] <= xyGap + 0.4 * millimeter)
+                    {
+                        try silent
+                        {
+                            opDeleteBodies(context, tid + ("delIn_" ~ pI), {
+                                "entities" : pieces[pI]
+                            });
+                        }
+                    }
+                }
+            }
+
+            finBody = qBodyType(finBody, BodyType.SOLID);
+            if (isQueryEmpty(context, finBody))
+            {
+                continue;
+            }
+
+            // Conformal snap-off micro tear-tabs spaced every finTabPitch in Z (always at least 1 near top)
+            var tabH = max(0.40 * millimeter, 2 * lh);
+            var tabZs = [];
+            var zTab = definition.finTabPitch;
+            while (zTab < zTop - 1.0 * millimeter && size(tabZs) < 25)
+            {
+                tabZs = append(tabZs, zTab);
+                zTab += definition.finTabPitch;
+            }
+            if (size(tabZs) == 0 && zTop > flh + lh * 4)
+            {
+                tabZs = [zTop - max(1.5 * millimeter, 3 * lh)];
+            }
+
+            for (var tabIdx = 0; tabIdx < size(tabZs); tabIdx += 1)
+            {
+                try silent
+                {
+                    var tSkId = tid + ("tabSk_" ~ tabIdx);
+                    var tsk = newSketchOnPlane(context, tSkId, { "sketchPlane" : finPlane });
+                    skRectangle(tsk, "tRect", {
+                        "firstCorner" : vector(-inwardReach, tabZs[tabIdx]),
+                        "secondCorner" : vector(xyGap + tipDepth * 0.85, tabZs[tabIdx] + tabH)
+                    });
+                    skSolve(tsk);
+                    var tExtId = tid + ("tabExt_" ~ tabIdx);
+                    opExtrude(context, tExtId, {
+                        "entities" : qSketchRegion(tSkId),
+                        "direction" : sideDir,
+                        "endBound" : BoundingType.BLIND,
+                        "endDepth" : finT
+                    });
+                    opDeleteBodies(context, tid + ("tabSkDel_" ~ tabIdx), {
+                        "entities" : qCreatedBy(tSkId, EntityType.BODY)
+                    });
+                    var tabQ = qCreatedBy(tExtId, EntityType.BODY);
+                    if (!isQueryEmpty(context, owner))
+                    {
+                        opBoolean(context, tid + ("tabSub_" ~ tabIdx), {
+                            "targets" : tabQ,
+                            "tools" : owner,
+                            "operationType" : BooleanOperationType.SUBTRACTION,
+                            "keepTools" : true
+                        });
+                    }
+                    var tabPieces = evaluateQuery(context, qBodyType(tabQ, BodyType.SOLID));
+                    for (var tpI = 0; tpI < size(tabPieces); tpI += 1)
+                    {
+                        var dTab = evDistance(context, { "side0" : tabPieces[tpI], "side1" : finBody }).distance;
+                        if (dTab > 0.05 * millimeter)
+                        {
+                            opDeleteBodies(context, tid + ("tabDelFar_" ~ tabIdx ~ "_" ~ tpI), {
+                                "entities" : tabPieces[tpI]
+                            });
+                        }
+                    }
+                    var goodTabs = qBodyType(tabQ, BodyType.SOLID);
+                    if (!isQueryEmpty(context, goodTabs))
+                    {
+                        opBoolean(context, tid + ("tabUnion_" ~ tabIdx), {
+                            "tools" : qUnion([finBody, goodTabs]),
+                            "operationType" : BooleanOperationType.UNION
+                        });
+                    }
+                }
+            }
+
+            // Optional 2-layer bed adhesion foot
+            if (definition.enableBaseFlange)
+            {
+                var flangeH = flh + lh;
+                var fSkId = tid + "footSk";
+                var footPlane = plane(basePt, bedCS.zAxis, outDir);
+                var fsk = newSketchOnPlane(context, fSkId, { "sketchPlane" : footPlane });
+                var halfFoot = definition.flangeWidth + finT / 2;
+                skRectangle(fsk, "footRect", {
+                    "firstCorner" : vector(xyGap + 0.2 * millimeter, -halfFoot),
+                    "secondCorner" : vector(reach, halfFoot)
+                });
+                skSolve(fsk);
+                var fExtId = tid + "footExt";
+                opExtrude(context, fExtId, {
+                    "entities" : qSketchRegion(fSkId),
+                    "direction" : bedCS.zAxis,
+                    "endBound" : BoundingType.BLIND,
+                    "endDepth" : flangeH
+                });
+                opDeleteBodies(context, tid + "footSkDel", {
+                    "entities" : qCreatedBy(fSkId, EntityType.BODY)
+                });
+                var footQ = qCreatedBy(fExtId, EntityType.BODY);
+                if (!isQueryEmpty(context, owner))
+                {
+                    try silent
+                    {
+                        opBoolean(context, tid + "footClear", {
+                            "targets" : footQ,
+                            "tools" : owner,
+                            "operationType" : BooleanOperationType.SUBTRACTION,
+                            "keepTools" : true
+                        });
+                    }
+                }
+                try silent
+                {
+                    opBoolean(context, tid + "footUnion", {
+                        "tools" : qUnion([finBody, footQ]),
+                        "operationType" : BooleanOperationType.UNION
+                    });
+                }
+            }
+
+            finCounter += 1;
+            var finCfg = {
+                "subtype" : "normal_part",
+                "wall_loops" : toString(round(definition.finLineMultiple)),
+                "bottom_shell_layers" : "2",
+                "top_shell_layers" : "2",
+                "sparse_infill_density" : "0%",
+                "enable_support" : "0",
+                "orca_support_role" : "anti_wobble_fin"
+            };
+            tagSupportBody(context, qBodyType(finBody, BodyType.SOLID), "anti_wobble_fin", finCfg, "SUP_Fin_" ~ finCounter, finColor);
+        }
+    }
+
+    if (finCounter == 0)
+    {
+        reportFeatureWarning(context, id, "No anti-wobble fin could be generated. Check Flip outward direction or wall height.");
     }
 }
 
