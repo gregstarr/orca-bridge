@@ -416,6 +416,19 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             {"JHD": {"subtype": "modifier_part", "wall_loops": "6"}},
         )
 
+    def test_resolve_orca_datadir_detects_system_root(self) -> None:
+        from orca_runner import resolve_orca_datadir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "OrcaSlicer"
+            (root / "system").mkdir(parents=True)
+            preset = root / "user" / "default" / "machine" / "Prusa MINI 0.4 nozzle - greg.json"
+            preset.parent.mkdir(parents=True)
+            preset.write_text("{}", encoding="utf-8")
+
+            found = resolve_orca_datadir([str(preset)])
+            self.assertEqual(found, root.resolve())
+
 
 if __name__ == "__main__":
     unittest.main()

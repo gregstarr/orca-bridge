@@ -176,6 +176,7 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
             compiled_3mf=compiled_3mf,
             output_dir=job_dir,
             arrange=int(cfg["orca"].get("arrange", 0)),
+            datadir=cfg["orca"].get("datadir"),
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

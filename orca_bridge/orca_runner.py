@@ -25,6 +25,42 @@ def expand_path(raw: str) -> Path:
     return Path(raw).expanduser().resolve()
 
 
+def resolve_orca_datadir(
+    preset_paths: list[str],
+    configured_datadir: str | None = None,
+) -> Path | None:
+    """Locate OrcaSlicer's data directory (the folder containing 'system/' & 'user/')."""
+    import os
+
+    if configured_datadir:
+        candidate = expand_path(configured_datadir)
+        if candidate.exists():
+            return candidate
+
+    # Walk ancestors of the configured preset JSONs (e.g. .../OrcaSlicer/user/default/machine/*.json)
+    for raw in preset_paths:
+        if not raw:
+            continue
+        p = expand_path(raw)
+        for parent in p.parents:
+            if (parent / "system").is_dir():
+                return parent
+
+    # Fallback to standard OS OrcaSlicer data directories
+    os_candidates: list[Path] = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        os_candidates.append(Path(appdata) / "OrcaSlicer")
+    os_candidates.append(Path.home() / "Library" / "Application Support" / "OrcaSlicer")
+    os_candidates.append(Path.home() / ".config" / "OrcaSlicer")
+
+    for cand in os_candidates:
+        if (cand / "system").is_dir():
+            return cand.resolve()
+
+    return None
+
+
 def run_headless_slice(
     orca_binary: str,
     printer_json: str,
@@ -34,29 +70,40 @@ def run_headless_slice(
     output_dir: Path,
     arrange: int = 0,
     timeout_sec: int = 180,
+    datadir: str | None = None,
 ) -> SliceResult:
     """Invoke orca-slicer CLI headlessly and unpack plate_1.gcode + slice_info.config."""
     output_dir.mkdir(parents=True, exist_ok=True)
     sliced_3mf = output_dir / "sliced.gcode.3mf"
 
+    resolved_datadir = resolve_orca_datadir(
+        [printer_json, process_json, filament_json],
+        configured_datadir=datadir,
+    )
+
     settings_arg = f"{expand_path(printer_json)};{expand_path(process_json)}"
-    cmd = [
-        str(expand_path(orca_binary)),
-        "--load-settings",
-        settings_arg,
-        "--load-filaments",
-        str(expand_path(filament_json)),
-        "--arrange",
-        str(arrange),
-        "--slice",
-        "1",
-        "--export-3mf",
-        str(sliced_3mf),
-        str(compiled_3mf),
-    ]
+    cmd = [str(expand_path(orca_binary))]
+    if resolved_datadir is not None:
+        cmd.extend(["--datadir", str(resolved_datadir)])
+    cmd.extend(
+        [
+            "--load-settings",
+            settings_arg,
+            "--load-filaments",
+            str(expand_path(filament_json)),
+            "--arrange",
+            str(arrange),
+            "--slice",
+            "1",
+            "--export-3mf",
+            str(sliced_3mf),
+            str(compiled_3mf),
+        ]
+    )
 
     proc = subprocess.run(
         cmd,
+        cwd=str(resolved_datadir) if resolved_datadir is not None else None,
         capture_output=True,
         text=True,
         timeout=timeout_sec,
