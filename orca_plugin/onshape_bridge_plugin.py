@@ -824,9 +824,15 @@ class OnshapeBridgePlugin(orca.base):
 
     def register_capabilities(self) -> None:
         if hasattr(orca, "request_permissions"):
+            if sys.platform == "darwin":
+                proc_cmds = ["open"]
+            elif sys.platform.startswith("win"):
+                proc_cmds = ["explorer"]
+            else:
+                proc_cmds = ["xdg-open"]
             orca.request_permissions(
                 network_http=[DEFAULT_BASE_URL],
-                process=True,
+                process=proc_cmds,
                 threading=True,
             )
         orca.register_capability(OnshapeBridgePage)

@@ -60,8 +60,41 @@ def _make_fake_orca_module(storage_dir: Path) -> tuple[types.ModuleType, dict]:
     def _register_capability(cls):
         recorded["capabilities"].append(cls)
 
-    def _request_permissions(**kwargs):
-        recorded["permissions"].append(kwargs)
+    def _request_permissions(
+        *,
+        fs_read=(),
+        fs_readwrite=(),
+        network_http=(),
+        network_socket=(),
+        process=(),
+        threading: bool = False,
+        network=(),
+    ):
+        for name, val in (
+            ("fs_read", fs_read),
+            ("fs_readwrite", fs_readwrite),
+            ("network_http", network_http),
+            ("network_socket", network_socket),
+            ("process", process),
+            ("network", network),
+        ):
+            if isinstance(val, (str, bytes)) or not hasattr(val, "__iter__"):
+                raise TypeError(f"{name} must be Sequence[str], got {type(val).__name__}")
+            if not all(isinstance(item, str) for item in val):
+                raise TypeError(f"{name} entries must be str")
+        if not isinstance(threading, bool):
+            raise TypeError(f"threading must be bool, got {type(threading).__name__}")
+        recorded["permissions"].append(
+            {
+                "fs_read": list(fs_read),
+                "fs_readwrite": list(fs_readwrite),
+                "network_http": list(network_http),
+                "network_socket": list(network_socket),
+                "process": list(process),
+                "threading": threading,
+                "network": list(network),
+            }
+        )
 
     orca_mod.base = _Base  # type: ignore[attr-defined]
     orca_mod.pages = pages_mod  # type: ignore[attr-defined]
