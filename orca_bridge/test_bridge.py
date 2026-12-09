@@ -792,6 +792,256 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             self.assertEqual(obj_meta["counterbore_hole_bridging"], "partiallybridge")
             self.assertEqual(report["parts"][1]["subtype"], "support_enforcer")
 
+    def test_multi_part_plate_creates_separate_assemblies_with_independent_supports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "multi_assembly.3mf"
+
+            # Part A: Housing on the left (X=[0..40], Y=[0..40], Z=[10..30]) with Tree(manual)
+            housing = MeshPartInput(
+                name="Housing",
+                vertices=make_box_mesh(0.0, 0.0, 10.0, 40.0, 40.0, 30.0)[0],
+                faces=make_box_mesh(0.0, 0.0, 10.0, 40.0, 40.0, 30.0)[1],
+                orca_config={
+                    "subtype": "normal_part",
+                    "enable_support": "1",
+                    "support_type": "tree(manual)",
+                    "counterbore_hole_bridging": "partiallybridge",
+                },
+            )
+            housing_enforcer = MeshPartInput(
+                name="Housing_Enforcer",
+                vertices=make_box_mesh(10.0, 10.0, 12.0, 30.0, 30.0, 20.0)[0],
+                faces=make_box_mesh(10.0, 10.0, 12.0, 30.0, 30.0, 20.0)[1],
+                orca_config={"subtype": "support_enforcer"},
+            )
+            # Smart drum sitting 0.2mm below an overhang on Housing, plus touching base flange & cap
+            housing_drum = MeshPartInput(
+                name="SUP_Drum_1",
+                vertices=make_box_mesh(12.0, 12.0, 10.4, 28.0, 28.0, 19.4)[0],
+                faces=make_box_mesh(12.0, 12.0, 10.4, 28.0, 28.0, 19.4)[1],
+                orca_config={
+                    "subtype": "normal_part",
+                    "enable_support": "0",
+                    "orca_support_role": "smart_drum",
+                },
+            )
+            housing_flange = MeshPartInput(
+                name="SUP_Flange_1",
+                vertices=make_box_mesh(10.0, 10.0, 10.0, 30.0, 30.0, 10.4)[0],
+                faces=make_box_mesh(10.0, 10.0, 10.0, 30.0, 30.0, 10.4)[1],
+                orca_config={
+                    "subtype": "normal_part",
+                    "enable_support": "0",
+                    "orca_support_role": "base_flange",
+                },
+            )
+            housing_cap = MeshPartInput(
+                name="SUP_Cap_1",
+                vertices=make_box_mesh(12.0, 12.0, 19.4, 28.0, 28.0, 19.8)[0],
+                faces=make_box_mesh(12.0, 12.0, 19.4, 28.0, 28.0, 19.8)[1],
+                orca_config={
+                    "subtype": "normal_part",
+                    "extruder": "2",
+                    "enable_support": "0",
+                    "orca_support_role": "interface_cap",
+                },
+            )
+
+            # Part B: Bracket on the right (X=[60..100], Y=[0..40], Z=[10..22]) with Normal(auto)
+            bracket = MeshPartInput(
+                name="Bracket",
+                vertices=make_box_mesh(60.0, 0.0, 10.0, 100.0, 40.0, 22.0)[0],
+                faces=make_box_mesh(60.0, 0.0, 10.0, 100.0, 40.0, 22.0)[1],
+                orca_config={
+                    "subtype": "normal_part",
+                    "enable_support": "1",
+                    "support_type": "normal(auto)",
+                },
+            )
+            bracket_mod = MeshPartInput(
+                name="Bracket_Modifier",
+                vertices=make_cylinder_mesh(80.0, 20.0, 10.0, 22.0, 6.0, 16)[0],
+                faces=make_cylinder_mesh(80.0, 20.0, 10.0, 22.0, 6.0, 16)[1],
+                orca_config={"subtype": "modifier_part", "wall_loops": "6"},
+            )
+            bracket_blocker = MeshPartInput(
+                name="Bracket_Blocker",
+                vertices=make_box_mesh(64.0, 8.0, 12.0, 74.0, 32.0, 18.0)[0],
+                faces=make_box_mesh(64.0, 8.0, 12.0, 74.0, 32.0, 18.0)[1],
+                orca_config={"subtype": "support_blocker", "enable_support": "0"},
+            )
+            bracket_fin = MeshPartInput(
+                name="SUP_Fin_1",
+                vertices=make_box_mesh(100.4, 19.5, 10.0, 112.0, 20.5, 20.0)[0],
+                faces=make_box_mesh(100.4, 19.5, 10.0, 112.0, 20.5, 20.0)[1],
+                orca_config={
+                    "subtype": "normal_part",
+                    "enable_support": "0",
+                    "orca_support_role": "anti_wobble_fin",
+                },
+            )
+
+            # Intentionally shuffle order to prove order-independent grouping
+            parts = [
+                housing_flange,
+                bracket_mod,
+                housing,
+                bracket_fin,
+                bracket,
+                housing_cap,
+                housing_enforcer,
+                bracket_blocker,
+                housing_drum,
+            ]
+            meta = compile_orca_3mf(
+                parts,
+                output_path=out_3mf,
+                assembly_name="Print_Prep",
+                bed_size=(250.0, 250.0),
+            )
+
+            self.assertEqual(meta["assembly_count"], 2)
+            self.assertEqual(meta["part_count"], 9)
+
+            with zipfile.ZipFile(out_3mf, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("3D/Objects/object_1.model", names)
+                self.assertIn("3D/Objects/object_2.model", names)
+                for entry in names:
+                    ET.fromstring(zf.read(entry))
+
+                # Verify relationships reference both object files
+                rels = ET.fromstring(zf.read("3D/_rels/3dmodel.model.rels"))
+                rel_targets = {el.attrib["Target"] for el in rels}
+                self.assertEqual(
+                    rel_targets,
+                    {"/3D/Objects/object_1.model", "/3D/Objects/object_2.model"},
+                )
+
+                # Verify 3dmodel.model has 2 top-level objects & 2 build items spaced by exact relative X
+                ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+                root_m = ET.fromstring(zf.read("3D/3dmodel.model"))
+                build_items = root_m.findall("m:build/m:item", ns)
+                self.assertEqual(len(build_items), 2)
+                tx_vals = [float(it.attrib["transform"].split()[9]) for it in build_items]
+                # Housing center X=20, Bracket+Fin center X=(60+112)/2=86 -> delta X = 66.0mm
+                self.assertAlmostEqual(tx_vals[1] - tx_vals[0], 66.0, places=2)
+
+                # Verify each assembly's model_settings has independent support types & correct children
+                report = inspect_3mf(out_3mf)
+                self.assertEqual(len(report["objects"]), 2)
+                objs_by_name = {o["metadata"]["name"]: o for o in report["objects"]}
+                self.assertIn("Housing", objs_by_name)
+                self.assertIn("Bracket", objs_by_name)
+
+                self.assertEqual(objs_by_name["Housing"]["metadata"]["support_type"], "tree(manual)")
+                self.assertEqual(
+                    objs_by_name["Housing"]["metadata"]["counterbore_hole_bridging"],
+                    "partiallybridge",
+                )
+                self.assertEqual(objs_by_name["Bracket"]["metadata"]["support_type"], "normal(auto)")
+                self.assertNotIn("counterbore_hole_bridging", objs_by_name["Bracket"]["metadata"])
+
+                housing_oid = objs_by_name["Housing"]["object_id"]
+                bracket_oid = objs_by_name["Bracket"]["object_id"]
+                housing_parts = {
+                    p["metadata"]["name"]
+                    for p in report["parts"]
+                    if p["object_id"] == housing_oid
+                }
+                bracket_parts = {
+                    p["metadata"]["name"]
+                    for p in report["parts"]
+                    if p["object_id"] == bracket_oid
+                }
+                self.assertEqual(
+                    housing_parts,
+                    {"Housing", "Housing_Enforcer", "SUP_Drum_1", "SUP_Flange_1", "SUP_Cap_1"},
+                )
+                self.assertEqual(
+                    bracket_parts,
+                    {"Bracket", "Bracket_Modifier", "Bracket_Blocker", "SUP_Fin_1"},
+                )
+
+    def test_concave_l_shape_nesting_disambiguates_modifier_by_mesh_proximity(self) -> None:
+        from threemf_compiler import group_parts_into_assemblies
+
+        # Build an L-shaped mesh from two touching boxes (leg 1: X=[0..10], Y=[0..50]; leg 2: X=[0..50], Y=[0..10])
+        v1, f1 = make_box_mesh(0.0, 0.0, 0.0, 10.0, 50.0, 20.0)
+        v2, f2 = make_box_mesh(10.0, 0.0, 0.0, 50.0, 10.0, 20.0)
+        l_verts = v1 + v2
+        l_faces = f1 + [(a + len(v1), b + len(v1), c + len(v1)) for a, b, c in f2]
+        l_bracket = MeshPartInput("L_Frame", l_verts, l_faces, {"subtype": "normal_part"})
+
+        # Small block nested inside the concave pocket of L_Frame (X=[25..45], Y=[25..45])
+        sv, sf = make_box_mesh(25.0, 25.0, 0.0, 45.0, 45.0, 20.0)
+        small_block = MeshPartInput("Nested_Block", sv, sf, {"subtype": "normal_part"})
+
+        # Modifier strictly inside Nested_Block (its AABB overlaps BOTH L_Frame's AABB and Nested_Block's AABB!)
+        mv, mf = make_box_mesh(30.0, 30.0, 2.0, 40.0, 40.0, 18.0)
+        nested_mod = MeshPartInput("Nested_Mod", mv, mf, {"subtype": "modifier_part", "wall_loops": "5"})
+
+        assemblies = group_parts_into_assemblies([l_bracket, small_block, nested_mod])
+        self.assertEqual(len(assemblies), 2)
+        by_name = {a.name: [p.name for p in a.parts] for a in assemblies}
+        self.assertEqual(by_name["L_Frame"], ["L_Frame"])
+        self.assertEqual(by_name["Nested_Block"], ["Nested_Block", "Nested_Mod"])
+
+    def test_bottom_face_blocker_does_not_lift_printable_part_off_bed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "grounded.3mf"
+            pv, pf = make_box_mesh(0.0, 0.0, 10.0, 20.0, 20.0, 25.0)
+            # Face-thickened blocker straddling the bottom face at Z=10.0 -> Z=[9.8..10.2]
+            bv, bf = make_box_mesh(2.0, 2.0, 9.8, 18.0, 18.0, 10.2)
+            compile_orca_3mf(
+                [
+                    MeshPartInput("Body", pv, pf, {"subtype": "normal_part"}),
+                    MeshPartInput("Bottom_Blocker", bv, bf, {"subtype": "support_blocker"}),
+                ],
+                output_path=out_3mf,
+            )
+            with zipfile.ZipFile(out_3mf, "r") as zf:
+                ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+                obj_root = ET.fromstring(zf.read("3D/Objects/object_1.model"))
+                mesh_objs = obj_root.findall("m:resources/m:object", ns)
+                body_zs = [float(v.attrib["z"]) for v in mesh_objs[0].findall("m:mesh/m:vertices/m:vertex", ns)]
+                blocker_zs = [float(v.attrib["z"]) for v in mesh_objs[1].findall("m:mesh/m:vertices/m:vertex", ns)]
+                self.assertAlmostEqual(min(body_zs), 0.0, places=4)
+                self.assertAlmostEqual(min(blocker_zs), -0.2, places=4)
+
+    def test_explicit_assembly_override_groups_parts_without_leaking_key(self) -> None:
+        p1 = MeshPartInput(
+            "Base_Plate",
+            *make_box_mesh(0.0, 0.0, 0.0, 40.0, 40.0, 4.0),
+            {"subtype": "normal_part", "extra_overrides": "assembly=Logo_Sign"},
+        )
+        p2 = MeshPartInput(
+            "Raised_Logo",
+            *make_box_mesh(10.0, 10.0, 4.0, 30.0, 30.0, 5.0),
+            {"subtype": "normal_part", "extruder": "2", "extra_overrides": "assembly=Logo_Sign"},
+        )
+        p3 = MeshPartInput(
+            "Separate_Clip",
+            *make_box_mesh(60.0, 0.0, 0.0, 80.0, 20.0, 8.0),
+            {"subtype": "normal_part", "support_type": "tree(auto)"},
+        )
+        xml_str = build_model_settings_xml([p1, p2, p3])
+        root = ET.fromstring(xml_str)
+        objs = root.findall("object")
+        self.assertEqual(len(objs), 2)
+        obj_names = [
+            {m.attrib["key"]: m.attrib["value"] for m in o.findall("metadata")}["name"]
+            for o in objs
+        ]
+        self.assertEqual(obj_names, ["Logo_Sign", "Separate_Clip"])
+        self.assertEqual(len(objs[0].findall("part")), 2)
+        self.assertEqual(len(objs[1].findall("part")), 1)
+        # Ensure reserved 'assembly' key is never emitted into XML
+        for part in root.findall("object/part"):
+            keys = {m.attrib["key"] for m in part.findall("metadata")}
+            self.assertNotIn("assembly", keys)
+            self.assertNotIn("orca_assembly", keys)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -244,16 +244,32 @@
         spinner.classList.add('hidden');
         badgeOk.classList.add('visible');
         const count = (data.compile_meta && data.compile_meta.part_count) || (data.parts ? data.parts.length : 0);
-        title.textContent = 'Sent to OrcaSlicer (' + count + ' part' + (count === 1 ? '' : 's') + ')';
+        const asmCount = (data.compile_meta && data.compile_meta.assembly_count) || 1;
+        title.textContent =
+          'Sent to OrcaSlicer (' +
+          asmCount + ' ' + (asmCount === 1 ? 'assembly' : 'assemblies') +
+          ', ' + count + ' part' + (count === 1 ? '' : 's') + ')';
         statusEl.textContent = 'Compiled .3mf without slicing and handed it directly to OrcaSlicer.';
         metaEl.textContent = data.compiled_3mf || metaEl.textContent;
+
+        const asmByPartName = new Map();
+        if (data.compile_meta && Array.isArray(data.compile_meta.assemblies)) {
+          for (const asm of data.compile_meta.assemblies) {
+            for (const pName of asm.parts || []) {
+              if (!asmByPartName.has(pName)) asmByPartName.set(pName, asm.name);
+            }
+          }
+        }
 
         if (Array.isArray(data.parts) && data.parts.length > 0) {
           partsListEl.innerHTML = '';
           for (const part of data.parts) {
             const li = document.createElement('li');
             const nameSpan = document.createElement('span');
-            nameSpan.textContent = part.name;
+            const asmLabel = asmByPartName.get(part.name);
+            nameSpan.textContent = asmCount > 1 && asmLabel && asmLabel !== part.name
+              ? asmLabel + ' / ' + part.name
+              : part.name;
             const roleSpan = document.createElement('span');
             roleSpan.className = 'part-role';
             const cfg = part.orca_config || {};

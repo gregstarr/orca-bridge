@@ -80,7 +80,8 @@ def compile_onshape_studio_to_3mf(
     )
 
     mesh_parts = [
-        load_stl_part(p.name, p.stl_path, p.orca_config) for p in exported_parts
+        load_stl_part(p.name, p.stl_path, p.orca_config, part_id=p.part_id)
+        for p in exported_parts
     ]
     compiled_3mf = output_path.expanduser().resolve() if output_path else (job_dir / "compiled.3mf")
     compile_meta = compile_orca_3mf(
@@ -146,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
 
     compiled_3mf: Path = res["compiled_3mf"]
     part_count = res["compile_meta"]["part_count"]
-    print(f"Compiled {part_count} part(s) -> {compiled_3mf}")
+    asm_count = res["compile_meta"].get("assembly_count", 1)
+    print(f"Compiled {part_count} part(s) into {asm_count} assembly(ies) -> {compiled_3mf}")
 
     if not args.no_open:
         open_in_orca_gui(cfg["orca"]["binary"], compiled_3mf)
