@@ -43,11 +43,18 @@ def inspect_3mf(path: Path) -> dict:
             else None
         )
 
+    objects: list[dict] = []
     parts: list[dict] = []
     if model_settings:
         root = ET.fromstring(model_settings)
         for obj in root.findall("object"):
             obj_id = obj.attrib.get("id", "")
+            obj_meta = {
+                m.attrib["key"]: m.attrib.get("value", "")
+                for m in obj.findall("metadata")
+                if "key" in m.attrib
+            }
+            objects.append({"object_id": obj_id, "metadata": obj_meta})
             for part in obj.findall("part"):
                 meta = {
                     m.attrib["key"]: m.attrib.get("value", "")
@@ -78,6 +85,7 @@ def inspect_3mf(path: Path) -> dict:
         "entry_count": len(entries),
         "entries": entries,
         "root_metadata": root_metadata,
+        "objects": objects,
         "parts": parts,
         "has_root_model": root_model is not None,
         "has_model_settings": model_settings is not None,

@@ -9,8 +9,9 @@ Zero-friction bridge from an Onshape `Print_Prep` Part Studio to headless Orca S
 - `onshape_client.py` — Milestone 3 microversion-locked Onshape REST client (`m/{mid}` + inline `transientId` readback).
 - `threemf_compiler.py` — Milestone 3 pure-Python binary STL reader + multi-part Orca `.3mf` OPC compiler (no `trimesh`/`numpy` install required).
 - `orca_runner.py` — Milestone 4 headless `orca-slicer` CLI wrapper, `plate_1.gcode` / `slice_info.config` extractor, G-code DRC check, and GUI launcher.
+- `send_to_orca.py` — Compile an Onshape Part Studio straight to an Orca `.3mf` and open it in OrcaSlicer without headless slicing (usable standalone via CLI or via `/send` & `/api/send-to-orca`).
 - `app.py` + `static/viewer.html` — Milestones 4 & 5 local FastAPI daemon (`127.0.0.1:8765`) with CORS + Chrome Private Network Access headers and local 3D previewer.
-- `bookmarklet.js` — Milestone 5 one-click browser bookmarklet for `cad.onshape.com`.
+- `bookmarklet.js` — One-click browser bookmarklets for `cad.onshape.com` (**Send to Orca (No Slice)** and **Slice in OrcaBridge**).
 - `test_bridge.py` — Automated offline verification test suite (`python3 -m unittest` or `pytest`).
 
 ## Quick Start (Managed with `uv`)
@@ -41,8 +42,16 @@ Zero-friction bridge from an Onshape `Print_Prep` Part Studio to headless Orca S
    # Update Orca binary & profile JSON paths in config.yaml
    ```
 
-5. **Run the local daemon & test end-to-end:**
+5. **Send straight to OrcaSlicer (No Slicing):**
+   - **One-click bookmarklet (with daemon running via `uv run app.py`):** Install the **Send to Orca** bookmarklet from `bookmarklet.js` and click it from your Onshape Part Studio tab (opens `/send` → compiles `.3mf` → launches OrcaSlicer directly without slicing).
+   - **Standalone CLI (no daemon needed):**
+     ```bash
+     uv run send_to_orca.py "https://cad.onshape.com/documents/<did>/w/<wid>/e/<eid>"
+     # Add --no-open --out ~/Downloads/part.3mf to save without launching Orca
+     ```
+
+6. **Or run headless slice + 3D G-code viewer:**
    ```bash
    uv run app.py
    ```
-   Confirm `http://127.0.0.1:8765/api/health`, install the bookmarklet from `bookmarklet.js`, and click it from your Onshape `Print_Prep` Part Studio tab.
+   Confirm `http://127.0.0.1:8765/api/health`, install the **Slice in OrcaBridge** bookmarklet from `bookmarklet.js`, and click it from your Onshape `Print_Prep` Part Studio tab.

@@ -614,6 +614,184 @@ class TestOrcaBridgeMVP(unittest.TestCase):
         self.assertEqual(blocker_meta["extruder"], "0")
         self.assertNotIn("orca_support_role", blocker_meta)
 
+        # Smart-support-only assembly still falls back to enable_support="0" on <object>
+        obj = root.find("object")
+        assert obj is not None
+        obj_meta = {m.attrib["key"]: m.attrib["value"] for m in obj.findall("metadata")}
+        self.assertEqual(obj_meta["enable_support"], "0")
+
+    def test_object_level_overrides_promoted_without_blocker_or_drum_clobber(self) -> None:
+        xml_str = build_model_settings_xml(
+            [
+                MeshPartInput(
+                    name="Main_Housing",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={
+                        "subtype": "normal_part",
+                        "enable_support": "1",
+                        "support_type": "tree(manual)",
+                        "counterbore_hole_bridging": "partiallybridge",
+                        "extra_overrides": "support_style=tree_organic, support_on_build_plate_only=1, wall_loops=4",
+                    },
+                ),
+                MeshPartInput(
+                    name="Overhang_Enforcer",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={"subtype": "support_enforcer"},
+                ),
+                MeshPartInput(
+                    name="Cavity_Blocker",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={
+                        "subtype": "support_blocker",
+                        "enable_support": "0",
+                    },
+                ),
+                MeshPartInput(
+                    name="SUP_Drum_1",
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={
+                        "subtype": "normal_part",
+                        "enable_support": "0",
+                        "orca_support_role": "smart_drum",
+                    },
+                ),
+            ]
+        )
+        root = ET.fromstring(xml_str)
+        obj = root.find("object")
+        assert obj is not None
+        obj_meta = {m.attrib["key"]: m.attrib["value"] for m in obj.findall("metadata")}
+
+        # Object-level settings promoted cleanly without being clobbered by blocker or smart drum
+        self.assertEqual(obj_meta["enable_support"], "1")
+        self.assertEqual(obj_meta["support_type"], "tree(manual)")
+        self.assertEqual(obj_meta["support_style"], "tree_organic")
+        self.assertEqual(obj_meta["support_on_build_plate_only"], "1")
+        self.assertEqual(obj_meta["counterbore_hole_bridging"], "partiallybridge")
+        # Region-level settings stay on <part> only, never promoted to <object>
+        self.assertNotIn("wall_loops", obj_meta)
+
+        # Support enforcer still preserves its subtype
+        parts = obj.findall("part")
+        self.assertEqual(parts[1].attrib["subtype"], "support_enforcer")
+
+    def test_support_enforcer_can_promote_support_type_when_main_part_omits_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "enforcer_tree.3mf"
+            box_v, box_f = make_box_mesh(0.0, 0.0, 0.0, 20.0, 20.0, 10.0)
+            enf_v, enf_f = make_box_mesh(5.0, 5.0, 2.0, 15.0, 15.0, 8.0)
+            compile_orca_3mf(
+                [
+                    MeshPartInput("Body", box_v, box_f, {"subtype": "normal_part"}),
+                    MeshPartInput(
+                        "Enforcer",
+                        enf_v,
+                        enf_f,
+                        {
+                            "subtype": "support_enforcer",
+                            "enable_support": "1",
+                            "extra_overrides": "support_type=tree(manual), counterbore_hole_bridging=sacrificiallayer",
+                        },
+                    ),
+                ],
+                output_path=out_3mf,
+            )
+            report = inspect_3mf(out_3mf)
+            self.assertEqual(len(report["objects"]), 1)
+            obj_meta = report["objects"][0]["metadata"]
+            self.assertEqual(obj_meta["enable_support"], "1")
+            self.assertEqual(obj_meta["support_type"], "tree(manual)")
+            self.assertEqual(obj_meta["counterbore_hole_bridging"], "sacrificiallayer")
+
+    def test_send_to_orca_url_parsing_and_compile_without_slicing(self) -> None:
+        from types import SimpleNamespace
+        from send_to_orca import compile_onshape_studio_to_3mf, parse_onshape_url
+
+        parsed = parse_onshape_url(
+            "https://cad.onshape.com/documents/doc123/w/work456/e/elem789?configuration=Size%3DLarge"
+        )
+        self.assertEqual(
+            parsed,
+            {
+                "did": "doc123",
+                "wvm": "w",
+                "wvmid": "work456",
+                "eid": "elem789",
+                "configuration": "Size=Large",
+            },
+        )
+        with self.assertRaises(ValueError):
+            parse_onshape_url("https://example.com/not-onshape")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cache_root = tmp_dir / "cache"
+
+            class FakeOnshapeClient:
+                def lock_microversion(self, did: str, wvm: str, wvmid: str) -> str:
+                    return "mv_deadbeef"
+
+                def export_studio_bundle(self, **kwargs):
+                    out_dir: Path = kwargs["out_dir"]
+                    stl1 = out_dir / "01_Main.stl"
+                    stl2 = out_dir / "02_Enf.stl"
+                    write_binary_stl(stl1, *make_box_mesh(0.0, 0.0, 0.0, 20.0, 20.0, 10.0))
+                    write_binary_stl(stl2, *make_box_mesh(4.0, 4.0, 2.0, 12.0, 12.0, 8.0))
+                    return kwargs["wvmid"], [
+                        SimpleNamespace(
+                            part_id="P1",
+                            name="Main",
+                            stl_path=stl1,
+                            orca_config={
+                                "subtype": "normal_part",
+                                "enable_support": "1",
+                                "support_type": "tree(manual)",
+                                "counterbore_hole_bridging": "partiallybridge",
+                            },
+                        ),
+                        SimpleNamespace(
+                            part_id="P2",
+                            name="Enforcer",
+                            stl_path=stl2,
+                            orca_config={"subtype": "support_enforcer"},
+                        ),
+                    ]
+
+            cfg = {
+                "cache": {"root_dir": str(cache_root)},
+                "onshape": {
+                    "base_url": "https://cad.onshape.com",
+                    "stl_angle_tolerance": 0.08,
+                    "stl_chord_tolerance": 0.02,
+                },
+                "build_plate": {"width_mm": 180, "depth_mm": 180},
+            }
+
+            result = compile_onshape_studio_to_3mf(
+                did="doc123",
+                wvm="w",
+                wvmid="work456",
+                eid="elem789",
+                cfg=cfg,
+                client=FakeOnshapeClient(),  # type: ignore[arg-type]
+            )
+            compiled_3mf = result["compiled_3mf"]
+            self.assertTrue(compiled_3mf.exists())
+            self.assertEqual(result["microversion_id"], "mv_deadbeef")
+            self.assertEqual(result["compile_meta"]["part_count"], 2)
+
+            report = inspect_3mf(compiled_3mf)
+            obj_meta = report["objects"][0]["metadata"]
+            self.assertEqual(obj_meta["enable_support"], "1")
+            self.assertEqual(obj_meta["support_type"], "tree(manual)")
+            self.assertEqual(obj_meta["counterbore_hole_bridging"], "partiallybridge")
+            self.assertEqual(report["parts"][1]["subtype"], "support_enforcer")
+
 
 if __name__ == "__main__":
     unittest.main()

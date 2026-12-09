@@ -50,6 +50,40 @@
       padding: 10px 12px;
       word-break: break-all;
     }
+    .badge-ok {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: rgba(34, 197, 94, 0.16);
+      border: 1px solid rgba(34, 197, 94, 0.5);
+      color: #4ade80;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 14px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .badge-ok.visible { display: flex; }
+    .parts-list {
+      display: none;
+      list-style: none;
+      border: 1px solid #1e293b;
+      border-radius: 8px;
+      overflow: hidden;
+      font-size: 12px;
+    }
+    .parts-list.visible { display: block; }
+    .parts-list li {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 12px;
+      background: #111827;
+      border-top: 1px solid #1e293b;
+    }
+    .parts-list li:first-child { border-top: none; }
+    .part-role { font-family: ui-monospace, SFMono-Regular, monospace; color: #94a3b8; }
     .error-box {
       display: none;
       background: rgba(220, 38, 38, 0.14);
@@ -63,40 +97,54 @@
       word-break: break-word;
     }
     .error-box.visible { display: block; }
-    .actions { display: none; gap: 10px; }
+    .actions { display: none; flex-wrap: wrap; gap: 10px; }
     .actions.visible { display: flex; }
-    button {
+    button, a.btn {
       padding: 10px 16px;
       border-radius: 8px;
-      border: 1px solid #334155;
+      border: 1px solid #ea580c;
       background: #ea580c;
-      border-color: #ea580c;
       color: #f8fafc;
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
     }
-    button:hover { opacity: 0.92; }
+    button.secondary, a.btn.secondary {
+      background: #1e293b;
+      border-color: #334155;
+      color: #e2e8f0;
+    }
+    button:hover, a.btn:hover { opacity: 0.92; }
   </style>
 </head>
 <body>
   <main class="card">
     <div class="header">
       <div id="spinner" class="spinner"></div>
-      <h1 id="title">Slicing Onshape Part Studio...</h1>
+      <div id="badge-ok" class="badge-ok">✓</div>
+      <h1 id="title">Processing Onshape Part Studio...</h1>
     </div>
     <p id="status" class="sub">
-      Locking microversion, reading Orca Part Config attributes, exporting STLs, compiling .3mf, and running OrcaSlicer headlessly...
+      Locking microversion, reading Orca Part Config attributes, exporting STLs, and compiling .3mf...
     </p>
     <div id="meta" class="meta"></div>
+    <ul id="parts-list" class="parts-list"></ul>
     <div id="error-box" class="error-box"></div>
     <div id="actions" class="actions">
-      <button id="btn-retry" type="button">Retry Slice</button>
+      <button id="btn-retry" type="button">Retry</button>
     </div>
   </main>
 
   <script>
     const params = new URLSearchParams(location.search);
+    const isSendOnly =
+      location.pathname.startsWith('/send') ||
+      params.get('mode') === 'send' ||
+      params.get('slice') === '0';
+
     const payload = {
       did: params.get('did') || '',
       wvm: params.get('wvm') || 'w',
@@ -106,41 +154,76 @@
     };
 
     const spinner = document.getElementById('spinner');
+    const badgeOk = document.getElementById('badge-ok');
     const title = document.getElementById('title');
     const statusEl = document.getElementById('status');
     const metaEl = document.getElementById('meta');
+    const partsListEl = document.getElementById('parts-list');
     const errorBox = document.getElementById('error-box');
     const actionsEl = document.getElementById('actions');
+
+    document.title = isSendOnly
+      ? 'OrcaBridge — Sending .3mf to OrcaSlicer'
+      : 'OrcaBridge — Slicing Onshape Part Studio';
 
     metaEl.textContent =
       'doc ' + (payload.did || '?') +
       ' / ' + payload.wvm + '/' + (payload.wvmid || '?') +
       ' / e/' + (payload.eid || '?');
 
-    async function runSlice() {
+    function renderActions(buttons) {
+      actionsEl.innerHTML = '';
+      for (const spec of buttons) {
+        if (spec.href) {
+          const a = document.createElement('a');
+          a.className = 'btn' + (spec.secondary ? ' secondary' : '');
+          a.href = spec.href;
+          a.textContent = spec.label;
+          actionsEl.appendChild(a);
+        } else {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = spec.secondary ? 'secondary' : '';
+          b.textContent = spec.label;
+          b.addEventListener('click', spec.onClick);
+          actionsEl.appendChild(b);
+        }
+      }
+      actionsEl.classList.add('visible');
+    }
+
+    async function runJob(forceSlice = false) {
+      const sendMode = isSendOnly && !forceSlice;
       if (!payload.did || !payload.wvmid || !payload.eid) {
         spinner.classList.add('hidden');
         title.textContent = 'Missing Onshape Part Studio parameters';
-        statusEl.textContent = 'Trigger this page using the OrcaBridge bookmarklet from an Onshape Part Studio tab.';
+        statusEl.textContent = 'Trigger this page using an OrcaBridge bookmarklet from an Onshape Part Studio tab.';
         return;
       }
 
       spinner.classList.remove('hidden');
+      badgeOk.classList.remove('visible');
+      partsListEl.classList.remove('visible');
       errorBox.classList.remove('visible');
       actionsEl.classList.remove('visible');
-      title.textContent = 'Slicing Onshape Part Studio...';
+      title.textContent = sendMode
+        ? 'Sending .3mf to OrcaSlicer...'
+        : 'Slicing Onshape Part Studio...';
+
       const started = Date.now();
       const timer = setInterval(() => {
         const secs = Math.floor((Date.now() - started) / 1000);
-        statusEl.textContent =
-          'Locking microversion, exporting STLs, compiling .3mf, and slicing in Orca... (' + secs + 's)';
+        statusEl.textContent = sendMode
+          ? 'Exporting STLs, compiling .3mf, and opening OrcaSlicer... (' + secs + 's)'
+          : 'Locking microversion, exporting STLs, compiling .3mf, and slicing in Orca... (' + secs + 's)';
       }, 1000);
 
       try {
-        const res = await fetch('/api/slice', {
+        const endpoint = sendMode ? '/api/send-to-orca' : '/api/slice';
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(sendMode ? { ...payload, open_gui: true } : payload),
         });
         const text = await res.text();
         let data = {};
@@ -150,23 +233,75 @@
           data = { detail: text || ('HTTP ' + res.status) };
         }
         if (!res.ok) {
-          throw new Error(data.detail || ('Slice failed (HTTP ' + res.status + ')'));
+          throw new Error(data.detail || ('Request failed (HTTP ' + res.status + ')'));
         }
-        location.replace('/viewer/' + data.job_id);
+
+        if (!sendMode) {
+          location.replace('/viewer/' + data.job_id);
+          return;
+        }
+
+        spinner.classList.add('hidden');
+        badgeOk.classList.add('visible');
+        const count = (data.compile_meta && data.compile_meta.part_count) || (data.parts ? data.parts.length : 0);
+        title.textContent = 'Sent to OrcaSlicer (' + count + ' part' + (count === 1 ? '' : 's') + ')';
+        statusEl.textContent = 'Compiled .3mf without slicing and handed it directly to OrcaSlicer.';
+        metaEl.textContent = data.compiled_3mf || metaEl.textContent;
+
+        if (Array.isArray(data.parts) && data.parts.length > 0) {
+          partsListEl.innerHTML = '';
+          for (const part of data.parts) {
+            const li = document.createElement('li');
+            const nameSpan = document.createElement('span');
+            nameSpan.textContent = part.name;
+            const roleSpan = document.createElement('span');
+            roleSpan.className = 'part-role';
+            const cfg = part.orca_config || {};
+            const subtype = cfg.subtype || 'normal_part';
+            const extras = Object.entries(cfg)
+              .filter(([k]) => k !== 'subtype' && k !== 'orca_support_role')
+              .map(([k, v]) => k + '=' + v);
+            roleSpan.textContent = extras.length ? subtype + ' · ' + extras.join(', ') : subtype;
+            li.appendChild(nameSpan);
+            li.appendChild(roleSpan);
+            partsListEl.appendChild(li);
+          }
+          partsListEl.classList.add('visible');
+        }
+
+        renderActions([
+          {
+            label: 'Re-open in Orca',
+            onClick: async () => {
+              await fetch('/api/open-orca/' + data.job_id, { method: 'POST' });
+            },
+          },
+          {
+            label: 'Download .3mf',
+            href: '/api/job/' + data.job_id + '/3mf',
+            secondary: true,
+          },
+          {
+            label: 'Run Headless Slice',
+            secondary: true,
+            onClick: () => runJob(true),
+          },
+        ]);
       } catch (err) {
         spinner.classList.add('hidden');
-        title.textContent = 'Slice failed';
+        title.textContent = sendMode ? 'Send to Orca failed' : 'Slice failed';
         statusEl.textContent = 'OrcaBridge returned an error while processing this Part Studio:';
         errorBox.textContent = String(err && err.message ? err.message : err);
         errorBox.classList.add('visible');
-        actionsEl.classList.add('visible');
+        renderActions([
+          { label: sendMode ? 'Retry Send' : 'Retry Slice', onClick: () => runJob(forceSlice) },
+        ]);
       } finally {
         clearInterval(timer);
       }
     }
 
-    document.getElementById('btn-retry').addEventListener('click', runSlice);
-    runSlice();
+    runJob(false);
   </script>
 </body>
 </html>

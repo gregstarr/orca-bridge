@@ -27,9 +27,53 @@ ORDERED_ORCA_KEYS = (
     "fuzzy_skin",
     "extruder",
     "enable_support",
+    "support_type",
+    "support_style",
+    "counterbore_hole_bridging",
+)
+# OrcaSlicer PrintObjectConfig keys: honored on <object> in Metadata/model_settings.config
+# (ignored when placed only on <part> inside a multi-part assembly).
+OBJECT_LEVEL_ORCA_KEYS = frozenset(
+    {
+        "enable_support",
+        "support_type",
+        "support_style",
+        "counterbore_hole_bridging",
+        "bridge_no_support",
+        "independent_support_layer_height",
+        "xy_hole_compensation",
+        "xy_contour_compensation",
+        "elefant_foot_compensation",
+        "elefant_foot_compensation_layers",
+        "slice_closing_radius",
+        "slicing_mode",
+        "spiral_mode",
+        "flush_into_objects",
+        "flush_into_infill",
+        "flush_into_support",
+        "print_order",
+        "wall_sequence",
+        "precise_outer_wall",
+        "precise_z_height",
+    }
+)
+OBJECT_LEVEL_ORCA_PREFIXES = (
+    "support_",
+    "tree_support_",
+    "raft_",
+    "brim_",
+    "make_overhang_printable",
 )
 RESERVED_CONFIG_KEYS = frozenset({"subtype", "name", "matrix", "extra_overrides", "orca_support_role"})
 VALID_ORCA_KEY_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
+
+
+def is_object_level_orca_key(key: str) -> bool:
+    """Return True if an OrcaSlicer setting belongs on <object> (PrintObjectConfig)."""
+    return key in OBJECT_LEVEL_ORCA_KEYS or any(
+        key.startswith(prefix) for prefix in OBJECT_LEVEL_ORCA_PREFIXES
+    )
+
 
 Vertex = tuple[float, float, float]
 Triangle = tuple[int, int, int]
@@ -202,6 +246,53 @@ def parse_extra_overrides(raw: str) -> dict[str, str]:
     return parsed
 
 
+def _collect_object_level_overrides(
+    normalized_parts: list[tuple[str, str, dict[str, Any]]],
+) -> dict[str, str]:
+    """Promote OrcaSlicer object-level settings onto the parent <object>.
+
+    Precedence:
+      1. Primary normal_part bodies (no internal orca_support_role).
+         If multiple primary parts disagree on enable_support, "1" wins.
+      2. Non-primary parts (e.g. support_enforcer / modifier_part) for keys
+         not already set by primary parts, never allowing non-normal parts to
+         force enable_support="0" on the parent assembly.
+      3. Smart-support auxiliary normal_part bodies (orca_support_role set)
+         only as a fallback when no higher-priority part set the key.
+    """
+    primary_overrides: dict[str, str] = {}
+    secondary_overrides: dict[str, str] = {}
+    auxiliary_overrides: dict[str, str] = {}
+
+    for subtype, support_role, cfg in normalized_parts:
+        is_primary_normal = subtype == "normal_part" and not support_role
+        is_aux_normal = subtype == "normal_part" and bool(support_role)
+
+        for key, raw_val in cfg.items():
+            if key in RESERVED_CONFIG_KEYS or raw_val is None or not is_object_level_orca_key(key):
+                continue
+            val = str(raw_val)
+            if is_primary_normal:
+                if key == "enable_support" and primary_overrides.get("enable_support") == "1":
+                    continue
+                primary_overrides[key] = val
+            elif is_aux_normal:
+                if key == "enable_support" and auxiliary_overrides.get("enable_support") == "1":
+                    continue
+                auxiliary_overrides[key] = val
+            else:
+                # Never allow blockers/enforcers/modifiers/negatives to disable object supports
+                if key == "enable_support" and val == "0":
+                    continue
+                secondary_overrides[key] = val
+
+    merged: dict[str, str] = {}
+    merged.update(auxiliary_overrides)
+    merged.update(secondary_overrides)
+    merged.update(primary_overrides)
+    return merged
+
+
 def build_model_settings_xml(
     parts: list[MeshPartInput],
     assembly_name: str = "Print_Prep",
@@ -209,6 +300,8 @@ def build_model_settings_xml(
 ) -> str:
     assembly_obj_id = len(parts) + 1
     part_blocks: list[str] = []
+    normalized_parts: list[tuple[str, str, dict[str, Any]]] = []
+
     for idx, part in enumerate(parts, start=1):
         merged_cfg: dict[str, Any] = dict(part.orca_config or {})
         raw_extra = merged_cfg.pop("extra_overrides", None)
@@ -216,6 +309,9 @@ def build_model_settings_xml(
             merged_cfg.update(parse_extra_overrides(raw_extra))
 
         subtype = str(merged_cfg.get("subtype") or "normal_part")
+        support_role = str(merged_cfg.get("orca_support_role") or "")
+        normalized_parts.append((subtype, support_role, merged_cfg))
+
         meta_lines = [
             f'      <metadata key="name" value="{_xml_attr(part.name)}"/>',
             '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
@@ -249,14 +345,32 @@ def build_model_settings_xml(
             + "\n    </part>"
         )
 
+    object_overrides = _collect_object_level_overrides(normalized_parts)
+    object_meta_lines = [
+        f'    <metadata key="name" value="{_xml_attr(assembly_name)}"/>',
+        '    <metadata key="extruder" value="1"/>',
+    ]
+    emitted_obj_keys: set[str] = set()
+    for key in ORDERED_ORCA_KEYS:
+        if key in object_overrides:
+            object_meta_lines.append(
+                f'    <metadata key="{key}" value="{_xml_attr(object_overrides[key])}"/>'
+            )
+            emitted_obj_keys.add(key)
+    for key in sorted(object_overrides.keys()):
+        if key in emitted_obj_keys:
+            continue
+        object_meta_lines.append(
+            f'    <metadata key="{key}" value="{_xml_attr(object_overrides[key])}"/>'
+        )
+
     cx, cy = plate_center
     return "\n".join(
         [
             '<?xml version="1.0" encoding="UTF-8"?>',
             "<config>",
             f'  <object id="{assembly_obj_id}" auto_drop="1">',
-            f'    <metadata key="name" value="{_xml_attr(assembly_name)}"/>',
-            '    <metadata key="extruder" value="1"/>',
+            *object_meta_lines,
             *part_blocks,
             "  </object>",
             "  <plate>",

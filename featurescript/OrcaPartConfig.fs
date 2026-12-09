@@ -43,6 +43,28 @@ export enum OrcaFaceRole
     NEGATIVE_PART
 }
 
+export enum OrcaSupportType
+{
+    annotation { "Name" : "Normal (Auto)" }
+    NORMAL_AUTO,
+    annotation { "Name" : "Tree (Auto)" }
+    TREE_AUTO,
+    annotation { "Name" : "Normal (Manual)" }
+    NORMAL_MANUAL,
+    annotation { "Name" : "Tree (Manual)" }
+    TREE_MANUAL
+}
+
+export enum OrcaCounterboreBridging
+{
+    annotation { "Name" : "None" }
+    NONE,
+    annotation { "Name" : "Partially Bridged" }
+    PARTIALLY_BRIDGED,
+    annotation { "Name" : "Sacrificial Layer" }
+    SACRIFICIAL_LAYER
+}
+
 const SUBTYPE_MAP = {
     (OrcaPartSubtype.NORMAL_PART) : "normal_part",
     (OrcaPartSubtype.MODIFIER_PART) : "modifier_part",
@@ -56,6 +78,19 @@ const FACE_ROLE_MAP = {
     (OrcaFaceRole.SUPPORT_BLOCKER) : "support_blocker",
     (OrcaFaceRole.SUPPORT_ENFORCER) : "support_enforcer",
     (OrcaFaceRole.NEGATIVE_PART) : "negative_part"
+};
+
+const SUPPORT_TYPE_MAP = {
+    (OrcaSupportType.NORMAL_AUTO) : "normal(auto)",
+    (OrcaSupportType.TREE_AUTO) : "tree(auto)",
+    (OrcaSupportType.NORMAL_MANUAL) : "normal(manual)",
+    (OrcaSupportType.TREE_MANUAL) : "tree(manual)"
+};
+
+const COUNTERBORE_BRIDGING_MAP = {
+    (OrcaCounterboreBridging.NONE) : "none",
+    (OrcaCounterboreBridging.PARTIALLY_BRIDGED) : "partiallybridge",
+    (OrcaCounterboreBridging.SACRIFICIAL_LAYER) : "sacrificiallayer"
 };
 
 const SHELL_THICKNESS_BOUNDS = {
@@ -116,8 +151,26 @@ export const orcaPartConfig = defineFeature(function(context is Context, id is I
             definition.enableSupport is boolean;
         }
 
-        // 4. Freeform escape hatch for any other Orca model_settings.config key=value overrides
-        // Example: fuzzy_skin=outside, ironing_type=top, sparse_infill_pattern=rectilinear
+        // 4. Support Type (Object-level in OrcaSlicer)
+        annotation { "Name" : "Override Support Type", "Default" : false }
+        definition.overrideSupportType is boolean;
+        if (definition.overrideSupportType)
+        {
+            annotation { "Name" : "Support Type", "Default" : OrcaSupportType.TREE_MANUAL }
+            definition.supportType is OrcaSupportType;
+        }
+
+        // 5. Bridge Counterbore Holes (Object-level in OrcaSlicer)
+        annotation { "Name" : "Override Bridge Counterbore Holes", "Default" : false }
+        definition.overrideCounterboreBridging is boolean;
+        if (definition.overrideCounterboreBridging)
+        {
+            annotation { "Name" : "Bridge Counterbore Holes", "Default" : OrcaCounterboreBridging.PARTIALLY_BRIDGED }
+            definition.counterboreBridging is OrcaCounterboreBridging;
+        }
+
+        // 6. Freeform escape hatch for any other Orca model_settings.config key=value overrides
+        // Example: fuzzy_skin=outside, ironing_type=top, support_style=tree_organic
         annotation { "Name" : "Extra Overrides (key=value, ...)", "Default" : "" }
         definition.extraOverrides is string;
     }
@@ -155,6 +208,14 @@ export const orcaPartConfig = defineFeature(function(context is Context, id is I
         if (definition.overrideEnableSupport)
         {
             configMap["enable_support"] = definition.enableSupport ? "1" : "0";
+        }
+        if (definition.overrideSupportType)
+        {
+            configMap["support_type"] = SUPPORT_TYPE_MAP[definition.supportType];
+        }
+        if (definition.overrideCounterboreBridging)
+        {
+            configMap["counterbore_hole_bridging"] = COUNTERBORE_BRIDGING_MAP[definition.counterboreBridging];
         }
         if (definition.extraOverrides is string && definition.extraOverrides != "")
         {

@@ -1,2 +1,5 @@
-// Paste this entire single line as the URL of a browser bookmark named "Slice in OrcaBridge":
+// 1. Send straight to OrcaSlicer GUI WITHOUT slicing (paste as bookmark URL named "Send to Orca"):
+javascript:(()=>{const m=location.pathname.match(/\/documents\/([^/]+)\/([wv])\/([^/]+)\/e\/([^/]+)/);if(!m){alert('Open an Onshape Part Studio tab first.');return;}const p=new URLSearchParams(location.search);const q=new URLSearchParams({did:m[1],wvm:m[2],wvmid:m[3],eid:m[4],configuration:p.get('configuration')||''});window.open('http://127.0.0.1:8765/send?'+q.toString(),'orca_bridge_viewer');})();
+
+// 2. Headless slice + local 3D G-code viewer (paste as bookmark URL named "Slice in OrcaBridge"):
 javascript:(()=>{const m=location.pathname.match(/\/documents\/([^/]+)\/([wv])\/([^/]+)\/e\/([^/]+)/);if(!m){alert('Open an Onshape Part Studio tab first.');return;}const p=new URLSearchParams(location.search);const q=new URLSearchParams({did:m[1],wvm:m[2],wvmid:m[3],eid:m[4],configuration:p.get('configuration')||''});window.open('http://127.0.0.1:8765/slice?'+q.toString(),'orca_bridge_viewer');})();

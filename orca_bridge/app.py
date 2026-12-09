@@ -20,9 +20,8 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
 from pydantic import BaseModel
 import yaml
 
-from onshape_client import OnshapeClient
 from orca_runner import expand_path, open_in_orca_gui, run_headless_slice
-from threemf_compiler import compile_orca_3mf, load_stl_part
+from send_to_orca import compile_onshape_studio_to_3mf
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
@@ -118,6 +117,10 @@ class SliceRequest(BaseModel):
     configuration: str = ""
 
 
+class SendToOrcaRequest(SliceRequest):
+    open_gui: bool = True
+
+
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     cfg = load_config()
@@ -130,6 +133,74 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.post("/api/send-to-orca")
+def send_to_orca(req: SendToOrcaRequest) -> dict[str, Any]:
+    """Compile the Onshape Part Studio into a multi-part Orca .3mf and open it in OrcaSlicer without slicing."""
+    load_dotenv(ENV_PATH, override=True)
+    cfg = load_config()
+    cache_root = expand_path(cfg["cache"]["root_dir"])
+    job_id = uuid.uuid4().hex[:10]
+
+    try:
+        bundle = compile_onshape_studio_to_3mf(
+            did=req.did,
+            wvm=req.wvm,
+            wvmid=req.wvmid,
+            eid=req.eid,
+            configuration=req.configuration,
+            cfg=cfg,
+        )
+        compiled_3mf: Path = bundle["compiled_3mf"]
+        if req.open_gui:
+            open_in_orca_gui(cfg["orca"]["binary"], compiled_3mf)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    job_dir: Path = bundle["job_dir"]
+    exported_parts = bundle["exported_parts"]
+    parts_summary = [
+        {
+            "part_id": p.part_id,
+            "name": p.name,
+            "orca_config": p.orca_config,
+        }
+        for p in exported_parts
+    ]
+    job_record: dict[str, Any] = {
+        "job_id": job_id,
+        "mode": "send_only",
+        "source": {
+            "did": req.did,
+            "wvm": req.wvm,
+            "wvmid": req.wvmid,
+            "eid": req.eid,
+            "configuration": req.configuration,
+        },
+        "microversion_id": bundle["microversion_id"],
+        "job_dir": str(job_dir),
+        "compiled_3mf": str(compiled_3mf),
+        "sliced_3mf": None,
+        "gcode_path": None,
+        "compile_meta": bundle["compile_meta"],
+        "build_plate": cfg.get("build_plate", {"width_mm": 250, "depth_mm": 250}),
+        "stats": None,
+        "drc": None,
+        "parts": parts_summary,
+    }
+    (job_dir / "job_manifest.json").write_text(
+        json.dumps(job_record, indent=2), encoding="utf-8"
+    )
+    _persist_job(cache_root, job_record)
+    return {
+        "job_id": job_id,
+        "microversion_id": bundle["microversion_id"],
+        "compiled_3mf": str(compiled_3mf),
+        "opened_in_orca": bool(req.open_gui),
+        "compile_meta": bundle["compile_meta"],
+        "parts": parts_summary,
+    }
+
+
 @app.post("/api/slice")
 def trigger_slice(req: SliceRequest) -> dict[str, Any]:
     load_dotenv(ENV_PATH, override=True)
@@ -138,35 +209,16 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
     job_id = uuid.uuid4().hex[:10]
 
     try:
-        client = OnshapeClient(base_url=cfg["onshape"]["base_url"])
-        mid = client.lock_microversion(req.did, req.wvm, req.wvmid)
-        job_dir = cache_root / req.did / req.eid / mid
-        job_dir.mkdir(parents=True, exist_ok=True)
-
-        _, exported_parts = client.export_studio_bundle(
+        bundle = compile_onshape_studio_to_3mf(
             did=req.did,
-            wvm="m",
-            wvmid=mid,
+            wvm=req.wvm,
+            wvmid=req.wvmid,
             eid=req.eid,
-            out_dir=job_dir,
             configuration=req.configuration,
-            angle_tolerance=float(cfg["onshape"].get("stl_angle_tolerance", 0.08)),
-            chord_tolerance=float(cfg["onshape"].get("stl_chord_tolerance", 0.02)),
+            cfg=cfg,
         )
-
-        mesh_parts = [
-            load_stl_part(p.name, p.stl_path, p.orca_config) for p in exported_parts
-        ]
-        compiled_3mf = job_dir / "compiled.3mf"
-        compile_meta = compile_orca_3mf(
-            mesh_parts,
-            output_path=compiled_3mf,
-            assembly_name="Print_Prep",
-            bed_size=(
-                float(cfg["build_plate"]["width_mm"]),
-                float(cfg["build_plate"]["depth_mm"]),
-            ),
-        )
+        job_dir: Path = bundle["job_dir"]
+        compiled_3mf: Path = bundle["compiled_3mf"]
 
         slice_res = run_headless_slice(
             orca_binary=cfg["orca"]["binary"],
@@ -183,13 +235,14 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
 
     job_record: dict[str, Any] = {
         "job_id": job_id,
+        "mode": "slice",
         "source": req.model_dump(),
-        "microversion_id": mid,
+        "microversion_id": bundle["microversion_id"],
         "job_dir": str(job_dir),
         "compiled_3mf": str(compiled_3mf),
         "sliced_3mf": str(slice_res.sliced_3mf_path),
         "gcode_path": str(slice_res.gcode_path),
-        "compile_meta": compile_meta,
+        "compile_meta": bundle["compile_meta"],
         "build_plate": cfg.get("build_plate", {"width_mm": 250, "depth_mm": 250}),
         "stats": slice_res.stats,
         "drc": slice_res.drc,
@@ -199,7 +252,7 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
                 "name": p.name,
                 "orca_config": p.orca_config,
             }
-            for p in exported_parts
+            for p in bundle["exported_parts"]
         ],
     }
     (job_dir / "job_manifest.json").write_text(
@@ -208,7 +261,7 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
     _persist_job(cache_root, job_record)
     return {
         "job_id": job_id,
-        "microversion_id": mid,
+        "microversion_id": bundle["microversion_id"],
         "stats": slice_res.stats,
         "drc": slice_res.drc,
     }
@@ -219,10 +272,26 @@ def get_job(job_id: str) -> dict[str, Any]:
     return _get_job_or_404(job_id)
 
 
+@app.get("/api/job/{job_id}/3mf")
+def download_job_3mf(job_id: str) -> FileResponse:
+    job = _get_job_or_404(job_id)
+    compiled_path = Path(job["compiled_3mf"])
+    if not compiled_path.exists():
+        raise HTTPException(status_code=404, detail="Compiled .3mf artifact missing")
+    return FileResponse(
+        compiled_path,
+        media_type="model/3mf",
+        filename=f"Print_Prep_{job['microversion_id'][:8]}.3mf",
+    )
+
+
 @app.get("/api/job/{job_id}/gcode")
 def get_job_gcode(job_id: str) -> PlainTextResponse:
     job = _get_job_or_404(job_id)
-    gcode_path = Path(job["gcode_path"])
+    gcode_raw = job.get("gcode_path")
+    if not gcode_raw:
+        raise HTTPException(status_code=404, detail="Job was compiled without slicing (no G-code)")
+    gcode_path = Path(gcode_raw)
     if not gcode_path.exists():
         raise HTTPException(status_code=404, detail="G-code artifact missing")
     return PlainTextResponse(gcode_path.read_text(encoding="utf-8", errors="replace"))
@@ -242,6 +311,7 @@ def reslice_latest(job_id: str) -> dict[str, Any]:
     return trigger_slice(SliceRequest(**job["source"]))
 
 
+@app.get("/send", response_class=HTMLResponse)
 @app.get("/slice", response_class=HTMLResponse)
 def slice_launcher_page() -> FileResponse:
     slice_file = STATIC_DIR / "slice.html"
