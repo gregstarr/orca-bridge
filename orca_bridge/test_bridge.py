@@ -374,6 +374,18 @@ class TestOrcaBridgeMVP(unittest.TestCase):
         self.assertEqual(meta["name"], 'Bracket <M3> & "Pin"')
         self.assertEqual(meta["wall_loops"], "4")
 
+    def test_onshape_client_validates_and_strips_keys(self) -> None:
+        from onshape_client import OnshapeClient
+
+        with self.assertRaises(ValueError):
+            OnshapeClient(access_key="YOUR_ONSHAPE_ACCESS_KEY", secret_key="abc")
+        with self.assertRaises(ValueError):
+            OnshapeClient(access_key="", secret_key="abc")
+
+        client = OnshapeClient(access_key="  ak_1234  ", secret_key="  sk_5678 \n")
+        self.assertEqual(client.access_key, "ak_1234")
+        self.assertEqual(client.secret_key, "sk_5678")
+
 
 if __name__ == "__main__":
     unittest.main()

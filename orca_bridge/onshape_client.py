@@ -55,21 +55,28 @@ class OnshapeClient:
         base_url: str = "https://cad.onshape.com",
         timeout_sec: float = 60.0,
     ) -> None:
-        self.access_key = access_key or os.getenv("ONSHAPE_ACCESS_KEY", "")
-        self.secret_key = secret_key or os.getenv("ONSHAPE_SECRET_KEY", "")
+        self.access_key = (access_key if access_key is not None else os.getenv("ONSHAPE_ACCESS_KEY", "")).strip()
+        self.secret_key = (secret_key if secret_key is not None else os.getenv("ONSHAPE_SECRET_KEY", "")).strip()
         self.base_url = base_url.rstrip("/")
         self.timeout_sec = timeout_sec
 
-        if not self.access_key or not self.secret_key:
+        if (
+            not self.access_key
+            or not self.secret_key
+            or self.access_key.startswith("YOUR_")
+            or self.secret_key.startswith("YOUR_")
+        ):
             raise ValueError(
-                "Missing ONSHAPE_ACCESS_KEY or ONSHAPE_SECRET_KEY in environment/.env"
+                "Missing or placeholder ONSHAPE_ACCESS_KEY / ONSHAPE_SECRET_KEY in orca_bridge/.env. "
+                "Generate keys at https://dev-portal.onshape.com/keys and paste them into orca_bridge/.env."
             )
 
         token = base64.b64encode(
             f"{self.access_key}:{self.secret_key}".encode("utf-8")
         ).decode("ascii")
+        self._auth_header = f"Basic {token}"
         self._headers = {
-            "Authorization": f"Basic {token}",
+            "Authorization": self._auth_header,
             "Accept": "application/json",
         }
 
@@ -78,30 +85,81 @@ class OnshapeClient:
 
         return httpx.Client(
             base_url=self.base_url,
-            headers=self._headers,
             timeout=self.timeout_sec,
-            follow_redirects=True,
+            follow_redirects=False,
         )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        json: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> Any:
+        """Send an Onshape API request, preserving Basic Auth across *.onshape.com 307 redirects."""
+        from urllib.parse import urljoin, urlparse
+
+        req_headers = dict(self._headers)
+        if headers:
+            req_headers.update(headers)
+
+        url = path if path.startswith("http") else f"{self.base_url}{path}"
+        req_params = params
+        req_json = json
+
+        with self._client() as client:
+            for _ in range(6):
+                resp = client.request(
+                    method,
+                    url,
+                    params=req_params,
+                    json=req_json,
+                    headers=req_headers,
+                )
+                if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                    next_url = urljoin(str(resp.url), resp.headers["location"])
+                    host = (urlparse(next_url).hostname or "").lower()
+                    if not (host == "onshape.com" or host.endswith(".onshape.com")):
+                        req_headers.pop("Authorization", None)
+                    url = next_url
+                    req_params = None
+                    if resp.status_code == 303:
+                        method = "GET"
+                        req_json = None
+                    continue
+
+                if resp.status_code == 401:
+                    preview = self.access_key[:4] + "..." if len(self.access_key) >= 4 else "(short)"
+                    raise RuntimeError(
+                        f"Onshape returned 401 Unauthorized for {resp.url} "
+                        f"(access key starts with '{preview}', len={len(self.access_key)}). "
+                        "Check: (1) ONSHAPE_ACCESS_KEY & ONSHAPE_SECRET_KEY in orca_bridge/.env are not swapped or mistyped, "
+                        "(2) the key has 'Application can read your documents' permission in https://dev-portal.onshape.com/keys, "
+                        "and (3) onshape.base_url in config.yaml matches your Onshape domain."
+                    )
+
+                resp.raise_for_status()
+                return resp
+
+        raise RuntimeError(f"Too many redirects calling Onshape endpoint {path}")
 
     def lock_microversion(self, did: str, wvm: str, wvmid: str) -> str:
         """Resolve a workspace or version into an immutable microversionId."""
         if wvm == "m":
             return wvmid
-        with self._client() as client:
-            if wvm == "w":
-                resp = client.get(
-                    f"/api/v6/documents/d/{did}/w/{wvmid}/currentmicroversion"
-                )
-            else:
-                resp = client.get(f"/api/v6/documents/d/{did}/versions/{wvmid}")
-            resp.raise_for_status()
-            data = resp.json()
-            mid = data.get("microversion") or data.get("microversionId")
-            if not mid:
-                raise RuntimeError(
-                    f"Could not resolve microversionId from Onshape response: {data}"
-                )
-            return str(mid)
+        if wvm == "w":
+            resp = self._request("GET", f"/api/v6/documents/d/{did}/w/{wvmid}/currentmicroversion")
+        else:
+            resp = self._request("GET", f"/api/v6/documents/d/{did}/versions/{wvmid}")
+        data = resp.json()
+        mid = data.get("microversion") or data.get("microversionId")
+        if not mid:
+            raise RuntimeError(
+                f"Could not resolve microversionId from Onshape response: {data}"
+            )
+        return str(mid)
 
     def fetch_solid_parts(
         self,
@@ -113,18 +171,17 @@ class OnshapeClient:
         params: dict[str, str] = {"includePropertyDefaults": "false"}
         if configuration:
             params["configuration"] = configuration
-        with self._client() as client:
-            resp = client.get(
-                f"/api/v6/parts/d/{did}/m/{mid}/e/{eid}",
-                params=params,
-            )
-            resp.raise_for_status()
-            parts = resp.json()
-            return [
-                p
-                for p in parts
-                if p.get("bodyType") == "solid" and not p.get("isHidden")
-            ]
+        resp = self._request(
+            "GET",
+            f"/api/v6/parts/d/{did}/m/{mid}/e/{eid}",
+            params=params,
+        )
+        parts = resp.json()
+        return [
+            p
+            for p in parts
+            if p.get("bodyType") == "solid" and not p.get("isHidden")
+        ]
 
     def evaluate_orca_attributes(
         self,
@@ -138,14 +195,13 @@ class OnshapeClient:
         if configuration:
             params["configuration"] = configuration
         payload = {"script": EVAL_ORCA_CONFIG_FS, "queries": []}
-        with self._client() as client:
-            resp = client.post(
-                f"/api/v6/partstudios/d/{did}/m/{mid}/e/{eid}/featurescript",
-                params=params,
-                json=payload,
-            )
-            resp.raise_for_status()
-            body = resp.json()
+        resp = self._request(
+            "POST",
+            f"/api/v6/partstudios/d/{did}/m/{mid}/e/{eid}/featurescript",
+            params=params,
+            json=payload,
+        )
+        body = resp.json()
         return decode_fs_map(body.get("result"))
 
     def export_part_stl(
@@ -171,15 +227,14 @@ class OnshapeClient:
         if configuration:
             params["configuration"] = configuration
 
-        with self._client() as client:
-            resp = client.get(
-                f"/api/v6/parts/d/{did}/m/{mid}/e/{eid}/partid/{encoded_pid}/stl",
-                params=params,
-                headers={"Accept": "application/octet-stream"},
-            )
-            resp.raise_for_status()
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            dest_path.write_bytes(resp.content)
+        resp = self._request(
+            "GET",
+            f"/api/v6/parts/d/{did}/m/{mid}/e/{eid}/partid/{encoded_pid}/stl",
+            params=params,
+            headers={"Accept": "application/octet-stream"},
+        )
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dest_path.write_bytes(resp.content)
         return dest_path
 
     def export_studio_bundle(

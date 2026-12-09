@@ -24,11 +24,12 @@ from onshape_client import OnshapeClient
 from orca_runner import expand_path, open_in_orca_gui, run_headless_slice
 from threemf_compiler import compile_orca_3mf, load_stl_part
 
-load_dotenv()
-
 BASE_DIR = Path(__file__).resolve().parent
+ENV_PATH = BASE_DIR / ".env"
 CONFIG_PATH = BASE_DIR / "config.yaml"
 STATIC_DIR = BASE_DIR / "static"
+
+load_dotenv(ENV_PATH, override=True)
 
 
 def load_config() -> dict[str, Any]:
@@ -131,6 +132,7 @@ def health() -> dict[str, Any]:
 
 @app.post("/api/slice")
 def trigger_slice(req: SliceRequest) -> dict[str, Any]:
+    load_dotenv(ENV_PATH, override=True)
     cfg = load_config()
     cache_root = expand_path(cfg["cache"]["root_dir"])
     job_id = uuid.uuid4().hex[:10]
