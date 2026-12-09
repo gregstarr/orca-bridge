@@ -154,20 +154,29 @@
       document.getElementById('stat-len').textContent = job.stats.filament_length_m + ' m';
 
       const drcBox = document.getElementById('drc-box');
+      drcBox.replaceChildren();
       if (job.drc && Array.isArray(job.drc.warnings) && job.drc.warnings.length > 0) {
-        drcBox.innerHTML = job.drc.warnings
-          .map((w) => '<div class="warn">' + w + '</div>')
-          .join('');
+        for (const w of job.drc.warnings) {
+          const div = document.createElement('div');
+          div.className = 'warn';
+          div.textContent = String(w);
+          drcBox.appendChild(div);
+        }
       }
 
       const tbody = document.getElementById('parts-body');
-      tbody.innerHTML = '';
+      tbody.replaceChildren();
       for (const p of job.parts || []) {
         const tr = document.createElement('tr');
-        const entries = Object.entries(p.orca_config || {})
+        const tdName = document.createElement('td');
+        tdName.textContent = String(p.name ?? '');
+        const tdCfg = document.createElement('td');
+        const code = document.createElement('code');
+        code.textContent = Object.entries(p.orca_config || {})
           .map(([k, v]) => k + '=' + v)
           .join(', ');
-        tr.innerHTML = '<td>' + p.name + '</td><td><code>' + entries + '</code></td>';
+        tdCfg.appendChild(code);
+        tr.append(tdName, tdCfg);
         tbody.appendChild(tr);
       }
 
