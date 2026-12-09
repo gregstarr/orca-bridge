@@ -42,18 +42,6 @@ export enum FlangeDirection
     BOTH
 }
 
-export enum SupportInfillPattern
-{
-    annotation { "Name" : "Lightning" }
-    LIGHTNING,
-    annotation { "Name" : "Rectilinear" }
-    RECTILINEAR,
-    annotation { "Name" : "Grid" }
-    GRID,
-    annotation { "Name" : "None (0%)" }
-    NONE
-}
-
 const LAYER_H_BOUNDS = {
     (millimeter) : [0.04, 0.20, 0.60]
 } as LengthBoundSpec;
@@ -81,6 +69,10 @@ const RAIL_W_BOUNDS = {
 const RAIL_PITCH_BOUNDS = {
     (millimeter) : [0.60, 1.80, 10.0]
 } as LengthBoundSpec;
+
+const RAIL_LAYERS_BOUNDS = {
+    (unitless) : [1, 1, 5]
+} as IntegerBoundSpec;
 
 const RAIL_ANGLE_BOUNDS = {
     (degree) : [-180, 0, 180]
@@ -168,24 +160,6 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
             isLength(definition.finTabPitch, FIN_TAB_PITCH_BOUNDS);
         }
 
-        // ----- Bed Frame & Process Parameters -----
-        annotation { "Name" : "Use custom build-plate frame", "Default" : false }
-        definition.useCustomBedFrame is boolean;
-        if (definition.useCustomBedFrame)
-        {
-            annotation { "Name" : "Build-plate mate connector", "Filter" : BodyType.MATE_CONNECTOR, "MaxNumberOfPicks" : 1 }
-            definition.bedConnector is Query;
-        }
-
-        annotation { "Name" : "Layer height" }
-        isLength(definition.layerHeight, LAYER_H_BOUNDS);
-
-        annotation { "Name" : "First layer height" }
-        isLength(definition.firstLayerHeight, FIRST_LAYER_H_BOUNDS);
-
-        annotation { "Name" : "Line width" }
-        isLength(definition.lineWidth, LINE_W_BOUNDS);
-
         if (definition.supportMode == SupportMode.SMART_DRUM || definition.supportMode == SupportMode.ANTI_WOBBLE_FIN)
         {
             annotation { "Name" : "XY clearance from vertical walls" }
@@ -214,6 +188,9 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
             definition.enableSlattedTop is boolean;
             if (definition.enableSlattedTop)
             {
+                annotation { "Name" : "Rail height (layers)" }
+                isInteger(definition.railLayers, RAIL_LAYERS_BOUNDS);
+
                 annotation { "Name" : "Rail width" }
                 isLength(definition.railWidth, RAIL_W_BOUNDS);
 
@@ -273,17 +250,32 @@ export const orcaSmartSupport = defineFeature(function(context is Context, id is
             annotation { "Name" : "Wall loops" }
             isInteger(definition.wallLoops, WALL_LOOPS_BOUNDS);
 
-            annotation { "Name" : "Infill pattern", "Default" : SupportInfillPattern.LIGHTNING }
-            definition.infillPattern is SupportInfillPattern;
-
-            if (definition.infillPattern != SupportInfillPattern.NONE)
-            {
-                annotation { "Name" : "Infill density (%)" }
-                isInteger(definition.infillDensity, INFILL_PCT_BOUNDS);
-            }
+            annotation { "Name" : "Lightning infill density (%)" }
+            isInteger(definition.infillDensity, INFILL_PCT_BOUNDS);
 
             annotation { "Name" : "Generate companion support_blocker", "Default" : false }
             definition.generateSupportBlocker is boolean;
+        }
+
+        // ----- Foldable Shared Build Plate & Slicer Grid Settings -----
+        annotation { "Group Name" : "Build plate & slicer grid", "Collapsed By Default" : true }
+        {
+            annotation { "Name" : "Use custom build-plate frame", "Default" : false }
+            definition.useCustomBedFrame is boolean;
+            if (definition.useCustomBedFrame)
+            {
+                annotation { "Name" : "Build-plate mate connector", "Filter" : BodyType.MATE_CONNECTOR, "MaxNumberOfPicks" : 1 }
+                definition.bedConnector is Query;
+            }
+
+            annotation { "Name" : "Layer height" }
+            isLength(definition.layerHeight, LAYER_H_BOUNDS);
+
+            annotation { "Name" : "First layer height" }
+            isLength(definition.firstLayerHeight, FIRST_LAYER_H_BOUNDS);
+
+            annotation { "Name" : "Line width" }
+            isLength(definition.lineWidth, LINE_W_BOUNDS);
         }
     }
     {
@@ -398,21 +390,157 @@ function lastSlicedLayerBelow(zVal is ValueWithUnits, flh is ValueWithUnits, lh 
     return n;
 }
 
-function mapInfillPattern(pattern is SupportInfillPattern) returns string
+function cross2D(a is Vector, b is Vector, c is Vector) returns number
 {
-    if (pattern == SupportInfillPattern.LIGHTNING)
+    var ax = a[0] / millimeter;
+    var ay = a[1] / millimeter;
+    var bx = b[0] / millimeter;
+    var by = b[1] / millimeter;
+    var cx = c[0] / millimeter;
+    var cy = c[1] / millimeter;
+    return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+}
+
+/**
+ * 2D Convex Hull (Andrew's monotone chain) returning an ordered counter-clockwise array of 2D Vectors.
+ */
+function convexHull2D(rawPts is array) returns array
+{
+    if (size(rawPts) < 3)
     {
-        return "lightning";
+        return rawPts;
     }
-    if (pattern == SupportInfillPattern.RECTILINEAR)
+    var tol = 1e-4 * millimeter;
+    var pts = sort(rawPts, function(a, b)
     {
-        return "rectilinear";
-    }
-    if (pattern == SupportInfillPattern.GRID)
+        if (a[0] < b[0] - tol)
+        {
+            return -1;
+        }
+        if (a[0] > b[0] + tol)
+        {
+            return 1;
+        }
+        if (a[1] < b[1] - tol)
+        {
+            return -1;
+        }
+        if (a[1] > b[1] + tol)
+        {
+            return 1;
+        }
+        return 0;
+    });
+
+    // Deduplicate near-identical points
+    var uniq = [pts[0]];
+    for (var i = 1; i < size(pts); i += 1)
     {
-        return "grid";
+        if (norm(pts[i] - uniq[size(uniq) - 1]) > 0.01 * millimeter)
+        {
+            uniq = append(uniq, pts[i]);
+        }
     }
-    return "lightning";
+    if (size(uniq) < 3)
+    {
+        return uniq;
+    }
+
+    var lower = [];
+    for (var p in uniq)
+    {
+        while (size(lower) >= 2 && cross2D(lower[size(lower) - 2], lower[size(lower) - 1], p) <= 1e-5)
+        {
+            lower = resize(lower, size(lower) - 1);
+        }
+        lower = append(lower, p);
+    }
+
+    var upper = [];
+    for (var i = size(uniq) - 1; i >= 0; i -= 1)
+    {
+        var p = uniq[i];
+        while (size(upper) >= 2 && cross2D(upper[size(upper) - 2], upper[size(upper) - 1], p) <= 1e-5)
+        {
+            upper = resize(upper, size(upper) - 1);
+        }
+        upper = append(upper, p);
+    }
+
+    var hull = [];
+    for (var i = 0; i < size(lower) - 1; i += 1)
+    {
+        hull = append(hull, lower[i]);
+    }
+    for (var i = 0; i < size(upper) - 1; i += 1)
+    {
+        hull = append(hull, upper[i]);
+    }
+    return hull;
+}
+
+/**
+ * Bridge non-touching coplanar overhang faces into one unified drum footprint via 2D convex hull.
+ */
+function buildCoplanarHullBridge(context is Context, id is Id, faces is array, bedCS is CoordSystem, zOver is ValueWithUnits) returns Query
+{
+    var overPlane = plane(bedCS.origin + bedCS.zAxis * zOver, bedCS.zAxis, bedCS.xAxis);
+    var pts2d = [];
+
+    for (var f in faces)
+    {
+        var edges = evaluateQuery(context, qAdjacent(f, AdjacencyType.EDGE, EntityType.EDGE));
+        for (var e in edges)
+        {
+            var isStraight = false;
+            try silent
+            {
+                var cDef = evCurveDefinition(context, { "edge" : e });
+                if (cDef is Line)
+                {
+                    isStraight = true;
+                }
+            }
+            var steps = isStraight ? 1 : 16;
+            for (var s = 0; s <= steps; s += 1)
+            {
+                try silent
+                {
+                    var p3 = evEdgeTangentLine(context, {
+                        "edge" : e,
+                        "parameter" : s / steps
+                    }).origin;
+                    pts2d = append(pts2d, worldToPlane(overPlane, p3));
+                }
+            }
+        }
+    }
+
+    var hull = convexHull2D(pts2d);
+    if (size(hull) < 3)
+    {
+        return qNothing();
+    }
+
+    var closedHull = append(hull, hull[0]);
+    var skId = id + "hullSk";
+    var sk = newSketchOnPlane(context, skId, {
+        "sketchPlane" : overPlane
+    });
+    skPolyline(sk, "hullPoly", { "points" : closedHull });
+    skSolve(sk);
+
+    var extId = id + "hullExt";
+    opExtrude(context, extId, {
+        "entities" : qSketchRegion(skId),
+        "direction" : -bedCS.zAxis,
+        "endBound" : BoundingType.BLIND,
+        "endDepth" : zOver
+    });
+    opDeleteBodies(context, id + "hullSkDel", {
+        "entities" : qCreatedBy(skId, EntityType.BODY)
+    });
+    return qCreatedBy(extId, EntityType.BODY);
 }
 
 function createBoxInCS(context is Context, id is Id, cs is CoordSystem, minPt is Vector, maxPt is Vector) returns Query
@@ -587,7 +715,7 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
     }
     dirRail = normalize(dirRail);
 
-    // Rail width / groove width diagnostics (emit once)
+    // Rail width / groove width / rail height diagnostics (emit once)
     if (definition.enableSlattedTop)
     {
         var grooveW = definition.railPitch - definition.railWidth;
@@ -598,6 +726,10 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
         if (grooveW < lw)
         {
             reportFeatureWarning(context, id, "Slatted groove width (railPitch - railWidth) is narrower than line width; adjacent rails may fuse together.");
+        }
+        if (definition.railLayers >= definition.solidCapLayers)
+        {
+            reportFeatureWarning(context, id, "Rail height (layers) is >= Solid cap layers; increase Solid cap layers so at least 1 continuous deck layer remains under the rails.");
         }
     }
     if (definition.enableCollapseSlit && definition.slitWidth < 1.8 * lw)
@@ -658,6 +790,22 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                     "tools" : prismQ,
                     "operationType" : BooleanOperationType.UNION
                 });
+            }
+            // If selected coplanar faces don't touch horizontally, bridge them into one drum via 2D convex hull
+            var postUnionSolids = evaluateQuery(context, qBodyType(prismQ, BodyType.SOLID));
+            if (size(postUnionSolids) > 1)
+            {
+                try silent
+                {
+                    var hullBody = buildCoplanarHullBridge(context, gid + "hullBridge", grp.faces, bedCS, zOver);
+                    if (!isQueryEmpty(context, hullBody))
+                    {
+                        opBoolean(context, gid + "hullUnion", {
+                            "tools" : qUnion([prismQ, hullBody]),
+                            "operationType" : BooleanOperationType.UNION
+                        });
+                    }
+                }
             }
         }
         var activeSolids = evaluateQuery(context, qBodyType(prismQ, BodyType.SOLID));
@@ -854,7 +1002,7 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                     });
                 }
 
-                // Build clearance cutter (upward +bottomGap, lateral +obsXY)
+                // Build clearance cutter (absolute-Z quantized upward shelf gap, lateral +obsXY)
                 if (obsBottomGap > 1e-4 * millimeter || obsXY > 1e-4 * millimeter)
                 {
                     var offsetWorked = false;
@@ -868,25 +1016,66 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                         });
                         var cutterBody = qCreatedBy(copyId, EntityType.BODY);
                         var cFaces = evaluateQuery(context, qOwnedByBody(cutterBody, EntityType.FACE));
-                        var upFaces = [];
+                        var horizUpGroups = [];
+                        var slopedUpFaces = [];
                         var sideCFaces = [];
+
                         for (var cf in cFaces)
                         {
                             var cfp = evFaceTangentPlane(context, { "face" : cf, "parameter" : vector(0.5, 0.5) });
                             var dz = dot(cfp.normal, bedCS.zAxis);
-                            if (dz > 0.1)
+                            if (dz > 0.99)
                             {
-                                upFaces = append(upFaces, cf);
+                                // Snap horizontal shelf upward gap to exact absolute layer grid
+                                var zShelf = pointZInCS(cfp.origin, bedCS);
+                                if (zShelf > 0.05 * millimeter && zShelf < zSupportTop)
+                                {
+                                    var nShelf = lastSlicedLayerBelow(zShelf, flh, lh);
+                                    var zSupportBot = layerTopZ(nShelf + definition.bottomZGapLayers, flh, lh);
+                                    var exactUp = max(0 * millimeter, zSupportBot - zShelf);
+                                    if (exactUp > 1e-4 * millimeter)
+                                    {
+                                        var added = false;
+                                        for (var hg = 0; hg < size(horizUpGroups); hg += 1)
+                                        {
+                                            if (abs(horizUpGroups[hg].offset - exactUp) < 0.005 * millimeter)
+                                            {
+                                                horizUpGroups[hg].faces = append(horizUpGroups[hg].faces, cf);
+                                                added = true;
+                                                break;
+                                            }
+                                        }
+                                        if (!added)
+                                        {
+                                            horizUpGroups = append(horizUpGroups, {
+                                                "offset" : exactUp,
+                                                "faces" : [cf]
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                            else if (dz > 0.1)
+                            {
+                                slopedUpFaces = append(slopedUpFaces, cf);
                             }
                             else if (abs(dz) <= 0.1)
                             {
                                 sideCFaces = append(sideCFaces, cf);
                             }
                         }
-                        if (size(upFaces) > 0 && obsBottomGap > 1e-4 * millimeter)
+
+                        for (var hg = 0; hg < size(horizUpGroups); hg += 1)
                         {
-                            opOffsetFace(context, gid + ("obsUp_" ~ bIdx), {
-                                "moveFaces" : qUnion(upFaces),
+                            opOffsetFace(context, gid + ("obsUpH_" ~ bIdx ~ "_" ~ hg), {
+                                "moveFaces" : qUnion(horizUpGroups[hg].faces),
+                                "offsetDistance" : horizUpGroups[hg].offset
+                            });
+                        }
+                        if (size(slopedUpFaces) > 0 && obsBottomGap > 1e-4 * millimeter)
+                        {
+                            opOffsetFace(context, gid + ("obsUpS_" ~ bIdx), {
+                                "moveFaces" : qUnion(slopedUpFaces),
                                 "offsetDistance" : obsBottomGap
                             });
                         }
@@ -914,12 +1103,19 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                                 "entities" : qCreatedBy(copyId, EntityType.BODY)
                             });
                         }
-                        // Guaranteed Parasolid fallback: shifted-body clearance array
+                        // Guaranteed Parasolid fallback: shifted-body clearance array (quantized upward shift)
+                        var fbUpShift = obsBottomGap;
+                        if (bBox.maxCorner[2] > 0.05 * millimeter && bBox.maxCorner[2] < zSupportTop)
+                        {
+                            var nTopObs = lastSlicedLayerBelow(bBox.maxCorner[2], flh, lh);
+                            var zBotQuant = layerTopZ(nTopObs + definition.bottomZGapLayers, flh, lh);
+                            fbUpShift = max(obsBottomGap, zBotQuant - bBox.maxCorner[2]);
+                        }
                         var xforms = [];
                         var names = [];
-                        if (obsBottomGap > 1e-4 * millimeter)
+                        if (fbUpShift > 1e-4 * millimeter)
                         {
-                            xforms = append(xforms, transform(bedCS.zAxis * obsBottomGap));
+                            xforms = append(xforms, transform(bedCS.zAxis * fbUpShift));
                             names = append(names, "up");
                         }
                         if (obsXY > 1e-4 * millimeter)
@@ -979,11 +1175,73 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             continue;
         }
 
-        // STEP 4: Slatted Top Contact Layer (single sketch + single extrude + single subtraction)
+        // STEP 3B: Conformal companion support_blocker (exact shape of support drum, lifted into overhang face)
+        if (definition.generateSupportBlocker)
+        {
+            var blkCopyId = gid + "blkCopy";
+            try silent
+            {
+                opPattern(context, blkCopyId, {
+                    "entities" : supportQ,
+                    "transforms" : [identityTransform()],
+                    "instanceNames" : ["blk"]
+                });
+                var blkQ = qCreatedBy(blkCopyId, EntityType.BODY);
+                var liftDist = (zOver - zSupportTop) + 0.35 * millimeter;
+                if (liftDist > 1e-4 * millimeter)
+                {
+                    var blkTopFaces = findHorizontalFacesAtZ(context, blkQ, bedCS, zSupportTop, true);
+                    if (size(blkTopFaces) > 0)
+                    {
+                        var lifted = false;
+                        try silent
+                        {
+                            opOffsetFace(context, gid + "blkLift", {
+                                "moveFaces" : qUnion(blkTopFaces),
+                                "offsetDistance" : liftDist
+                            });
+                            lifted = true;
+                        }
+                        if (!lifted)
+                        {
+                            var blkExtId = gid + "blkLiftExt";
+                            opExtrude(context, blkExtId, {
+                                "entities" : qUnion(blkTopFaces),
+                                "direction" : bedCS.zAxis,
+                                "endBound" : BoundingType.BLIND,
+                                "endDepth" : liftDist
+                            });
+                            opBoolean(context, gid + "blkLiftUnion", {
+                                "tools" : qUnion([blkQ, qCreatedBy(blkExtId, EntityType.BODY)]),
+                                "operationType" : BooleanOperationType.UNION
+                            });
+                        }
+                    }
+                }
+                var blkSolids = evaluateQuery(context, qBodyType(blkQ, BodyType.SOLID));
+                for (var bsIdx = 0; bsIdx < size(blkSolids); bsIdx += 1)
+                {
+                    tagSupportBody(
+                        context,
+                        blkSolids[bsIdx],
+                        "blocker",
+                        {
+                            "subtype" : "support_blocker",
+                            "orca_support_role" : "blocker"
+                        },
+                        "SUP_Blocker_" ~ (drumCounter + bsIdx + 1),
+                        color(0.0, 0.8, 1.0, 0.15)
+                    );
+                }
+            }
+        }
+
+        // STEP 4: Slatted Top Contact Layer (configurable railLayers, single sketch + single subtraction)
         if (definition.enableSlattedTop)
         {
             var grooveW = definition.railPitch - definition.railWidth;
-            if (grooveW > 0.05 * millimeter)
+            var grooveDepth = definition.railLayers * lh;
+            if (grooveW > 0.05 * millimeter && grooveDepth < zSupportTop - flh)
             {
                 var railCS = coordSystem(bedCS.origin, dirRail, bedCS.zAxis);
                 var rBox = evBox3d(context, { "topology" : supportQ, "tight" : true, "cSys" : railCS });
@@ -996,7 +1254,7 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                 {
                     var grooveCount = 0;
                     var slSkId = gid + "slatSk";
-                    var slatPlane = plane(railCS.origin + railCS.zAxis * (zSupportTop - lh), railCS.zAxis, railCS.xAxis);
+                    var slatPlane = plane(railCS.origin + railCS.zAxis * (zSupportTop - grooveDepth), railCS.zAxis, railCS.xAxis);
                     var ssk = newSketchOnPlane(context, slSkId, {
                         "sketchPlane" : slatPlane
                     });
@@ -1015,7 +1273,7 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
                         "entities" : qSketchRegion(slSkId),
                         "direction" : railCS.zAxis,
                         "endBound" : BoundingType.BLIND,
-                        "endDepth" : lh + 0.5 * millimeter
+                        "endDepth" : grooveDepth + 0.5 * millimeter
                     });
                     opDeleteBodies(context, gid + "slatSkDel", {
                         "entities" : qCreatedBy(slSkId, EntityType.BODY)
@@ -1154,7 +1412,8 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
         // STEP 5B: Vertical Collapse C-Slit (executed AFTER base flange so it cuts through flange too)
         if (definition.enableCollapseSlit)
         {
-            var zSlitTop = zSupportTop - definition.solidCapLayers * lh;
+            var capStopLayers = max(definition.solidCapLayers, definition.enableSlattedTop ? (definition.railLayers + 1) : 0);
+            var zSlitTop = zSupportTop - capStopLayers * lh;
             if (zSlitTop <= flangeH + lh)
             {
                 reportFeatureWarning(context, id, "Support drum is too short for a collapse C-slit below the solid cap.");
@@ -1279,19 +1538,14 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
         var finalBodies = evaluateQuery(context, qBodyType(prismQ, BodyType.SOLID));
         var drumColor = color(1.0, 0.55, 0.0, 0.45);
         var capColor = color(0.88, 0.18, 0.72, 0.55);
-        var blockerColor = color(0.0, 0.8, 1.0, 0.15);
-
-        var drumInfillStr = (definition.infillPattern == SupportInfillPattern.NONE)
-            ? "0%"
-            : (toString(round(definition.infillDensity)) ~ "%");
 
         var drumCfg = {
             "subtype" : "normal_part",
             "wall_loops" : toString(round(definition.wallLoops)),
             "bottom_shell_layers" : "0",
             "top_shell_layers" : toString(round(definition.solidCapLayers)),
-            "sparse_infill_pattern" : mapInfillPattern(definition.infillPattern),
-            "sparse_infill_density" : drumInfillStr,
+            "sparse_infill_pattern" : "lightning",
+            "sparse_infill_density" : toString(round(definition.infillDensity)) ~ "%",
             "enable_support" : "0",
             "orca_support_role" : "smart_drum"
         };
@@ -1315,29 +1569,6 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
             if (size(railTopFaces) > 0)
             {
                 addDebugEntities(context, qUnion(railTopFaces), DebugColor.GREEN);
-            }
-
-            // Companion support_blocker volume
-            if (definition.generateSupportBlocker)
-            {
-                var blkBody = createBoxInCS(
-                    context,
-                    gid + ("blk_" ~ fbIdx),
-                    bedCS,
-                    vector(bodyBox.minCorner[0] - 1.0 * millimeter, bodyBox.minCorner[1] - 1.0 * millimeter, 0 * millimeter),
-                    vector(bodyBox.maxCorner[0] + 1.0 * millimeter, bodyBox.maxCorner[1] + 1.0 * millimeter, zOver + 0.2 * millimeter)
-                );
-                tagSupportBody(
-                    context,
-                    blkBody,
-                    "blocker",
-                    {
-                        "subtype" : "support_blocker",
-                        "orca_support_role" : "blocker"
-                    },
-                    "SUP_Blocker_" ~ drumCounter,
-                    blockerColor
-                );
             }
 
             // Split interface cap (top 2 layers) if enabled
