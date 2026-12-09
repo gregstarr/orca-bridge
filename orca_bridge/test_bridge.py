@@ -1,0 +1,378 @@
+"""Offline stdlib unit tests for OrcaBridge MVP (unittest & pytest compatible).
+
+Run with:
+  python3 -m unittest test_bridge.py -v
+  # or: pytest -v
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+
+from onshape_client import decode_fs_map
+from orca_runner import analyze_gcode_drc, format_seconds, parse_slice_stats
+from probe_orca import inspect_3mf
+from threemf_compiler import (
+    MeshPartInput,
+    build_model_settings_xml,
+    compile_orca_3mf,
+    load_stl_part,
+    read_stl_mesh,
+    write_binary_stl,
+)
+
+
+def make_box_mesh(
+    x0: float, y0: float, z0: float, x1: float, y1: float, z1: float
+) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]:
+    """Return a manifold axis-aligned rectangular prism (8 vertices, 12 outward triangles)."""
+    verts = [
+        (x0, y0, z0),  # 0
+        (x1, y0, z0),  # 1
+        (x1, y1, z0),  # 2
+        (x0, y1, z0),  # 3
+        (x0, y0, z1),  # 4
+        (x1, y0, z1),  # 5
+        (x1, y1, z1),  # 6
+        (x0, y1, z1),  # 7
+    ]
+    faces = [
+        # Bottom (-Z)
+        (0, 2, 1),
+        (0, 3, 2),
+        # Top (+Z)
+        (4, 5, 6),
+        (4, 6, 7),
+        # Front (-Y)
+        (0, 1, 5),
+        (0, 5, 4),
+        # Back (+Y)
+        (2, 3, 7),
+        (2, 7, 6),
+        # Left (-X)
+        (0, 4, 7),
+        (0, 7, 3),
+        # Right (+X)
+        (1, 2, 6),
+        (1, 6, 5),
+    ]
+    return verts, faces
+
+
+def make_cylinder_mesh(
+    cx: float,
+    cy: float,
+    z0: float,
+    z1: float,
+    radius: float,
+    segments: int = 24,
+) -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]:
+    """Return a closed vertical cylinder mesh."""
+    verts: list[tuple[float, float, float]] = [(cx, cy, z0), (cx, cy, z1)]
+    faces: list[tuple[int, int, int]] = []
+
+    for i in range(segments):
+        theta = (2.0 * math.pi * i) / segments
+        x = cx + radius * math.cos(theta)
+        y = cy + radius * math.sin(theta)
+        verts.append((x, y, z0))
+        verts.append((x, y, z1))
+
+    for i in range(segments):
+        nxt = (i + 1) % segments
+        b0 = 2 + 2 * i
+        t0 = b0 + 1
+        b1 = 2 + 2 * nxt
+        t1 = b1 + 1
+        # Bottom cap (-Z)
+        faces.append((0, b1, b0))
+        # Top cap (+Z)
+        faces.append((1, t0, t1))
+        # Side quad
+        faces.append((b0, b1, t1))
+        faces.append((b0, t1, t0))
+
+    return verts, faces
+
+
+class TestOrcaBridgeMVP(unittest.TestCase):
+    def test_binary_stl_roundtrip_and_vertex_deduplication(self) -> None:
+        verts, faces = make_box_mesh(-10.0, -5.0, 12.0, 30.0, 25.0, 22.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            stl_path = Path(tmp) / "bracket.stl"
+            write_binary_stl(stl_path, verts, faces)
+            # 80-byte header + 4-byte count + 12 * 50-byte triangles
+            self.assertEqual(stl_path.stat().st_size, 84 + 12 * 50)
+
+            loaded_verts, loaded_faces = read_stl_mesh(stl_path)
+            self.assertEqual(len(loaded_verts), 8)
+            self.assertEqual(len(loaded_faces), 12)
+            for a, b, c in loaded_faces:
+                self.assertTrue(0 <= a < len(loaded_verts))
+                self.assertTrue(0 <= b < len(loaded_verts))
+                self.assertTrue(0 <= c < len(loaded_verts))
+
+    def test_compile_orca_3mf_grounds_uniformly_and_validates_xml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+
+            # Assembly lifted +12.0 mm in Z and offset in X/Y to prove uniform grounding
+            bracket_stl = tmp_dir / "01_Main_Sensor_Bracket.stl"
+            write_binary_stl(
+                bracket_stl, *make_box_mesh(20.0, 10.0, 12.0, 80.0, 50.0, 26.0)
+            )
+
+            modifier_stl = tmp_dir / "02_Bore_Reinforcement.stl"
+            write_binary_stl(
+                modifier_stl, *make_cylinder_mesh(65.0, 30.0, 12.0, 26.0, 8.0, 20)
+            )
+
+            blocker_stl = tmp_dir / "03_Bridge_Cavity_Blocker.stl"
+            write_binary_stl(
+                blocker_stl, *make_box_mesh(32.0, 20.0, 16.0, 48.0, 40.0, 22.0)
+            )
+
+            parts = [
+                load_stl_part(
+                    "Main_Sensor_Bracket",
+                    bracket_stl,
+                    {
+                        "subtype": "normal_part",
+                        "wall_loops": "3",
+                        "sparse_infill_density": "20%",
+                        "sparse_infill_pattern": "gyroid",
+                        "enable_support": "1",
+                    },
+                ),
+                load_stl_part(
+                    "Bore_Reinforcement",
+                    modifier_stl,
+                    {
+                        "subtype": "modifier_part",
+                        "wall_loops": "6",
+                        "sparse_infill_density": "100%",
+                        "sparse_infill_pattern": "rectilinear",
+                    },
+                ),
+                load_stl_part(
+                    "Bridge_Cavity_Blocker",
+                    blocker_stl,
+                    {
+                        "subtype": "support_blocker",
+                        "enable_support": "0",
+                    },
+                ),
+            ]
+
+            out_3mf = tmp_dir / "compiled.3mf"
+            meta = compile_orca_3mf(
+                parts,
+                output_path=out_3mf,
+                assembly_name="Print_Prep",
+                bed_size=(250.0, 250.0),
+            )
+
+            self.assertEqual(meta["part_count"], 3)
+            # Shift must be exact -12.0 in Z and centered from X=[20..80], Y=[10..50]
+            self.assertEqual(meta["ground_shift_mm"], [-50.0, -30.0, -12.0])
+
+            # Verify OPC archive layout and parse every XML entry
+            expected_entries = {
+                "[Content_Types].xml",
+                "_rels/.rels",
+                "3D/3dmodel.model",
+                "3D/_rels/3dmodel.model.rels",
+                "3D/Objects/object_1.model",
+                "Metadata/model_settings.config",
+            }
+            with zipfile.ZipFile(out_3mf, "r") as zf:
+                names = set(zf.namelist())
+                self.assertEqual(names, expected_entries)
+                for entry in expected_entries:
+                    ET.fromstring(zf.read(entry))
+
+                # Inspect object_1.model vertices & bounds
+                ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+                obj_root = ET.fromstring(zf.read("3D/Objects/object_1.model"))
+                objects = obj_root.findall("m:resources/m:object", ns)
+                self.assertEqual(len(objects), 3)
+
+                all_z: list[float] = []
+                for obj in objects:
+                    verts = obj.findall("m:mesh/m:vertices/m:vertex", ns)
+                    tris = obj.findall("m:mesh/m:triangles/m:triangle", ns)
+                    self.assertGreater(len(verts), 0)
+                    self.assertGreater(len(tris), 0)
+                    for v in verts:
+                        all_z.append(float(v.attrib["z"]))
+                    for t in tris:
+                        for attr in ("v1", "v2", "v3"):
+                            idx = int(t.attrib[attr])
+                            self.assertTrue(0 <= idx < len(verts))
+                self.assertAlmostEqual(min(all_z), 0.0, places=4)
+
+            # Verify Milestone 1 probe_orca inspector parses all 3 parts and overrides
+            report = inspect_3mf(out_3mf)
+            self.assertEqual(report["entry_count"], 6)
+            self.assertEqual(report["root_metadata"].get("BambuStudio:3mfVersion"), "1")
+            self.assertEqual(len(report["parts"]), 3)
+            self.assertEqual(report["parts"][0]["object_id"], "4")
+            self.assertEqual(report["parts"][0]["subtype"], "normal_part")
+            self.assertEqual(report["parts"][1]["subtype"], "modifier_part")
+            self.assertEqual(
+                report["parts"][1]["metadata"]["sparse_infill_density"], "100%"
+            )
+            self.assertEqual(report["parts"][1]["metadata"]["wall_loops"], "6")
+            self.assertEqual(report["parts"][2]["subtype"], "support_blocker")
+            self.assertEqual(report["parts"][2]["metadata"]["enable_support"], "0")
+
+    def test_decode_fs_map_unwraps_onshape_btfs_payload(self) -> None:
+        sample_result = {
+            "typeName": "BTFSValueMap",
+            "message": {
+                "value": [
+                    {
+                        "typeName": "BTFSValueMapEntry",
+                        "message": {
+                            "key": {
+                                "typeName": "BTFSValueString",
+                                "message": {"value": "JHD"},
+                            },
+                            "value": {
+                                "typeName": "BTFSValueMap",
+                                "message": {
+                                    "value": [
+                                        {
+                                            "typeName": "BTFSValueMapEntry",
+                                            "message": {
+                                                "key": {
+                                                    "typeName": "BTFSValueString",
+                                                    "message": {"value": "subtype"},
+                                                },
+                                                "value": {
+                                                    "typeName": "BTFSValueString",
+                                                    "message": {
+                                                        "value": "modifier_part"
+                                                    },
+                                                },
+                                            },
+                                        },
+                                        {
+                                            "typeName": "BTFSValueMapEntry",
+                                            "message": {
+                                                "key": {
+                                                    "typeName": "BTFSValueString",
+                                                    "message": {
+                                                        "value": "sparse_infill_density"
+                                                    },
+                                                },
+                                                "value": {
+                                                    "typeName": "BTFSValueString",
+                                                    "message": {"value": "100%"},
+                                                },
+                                            },
+                                        },
+                                    ]
+                                },
+                            },
+                        },
+                    }
+                ]
+            },
+        }
+        decoded = decode_fs_map(sample_result)
+        self.assertEqual(
+            decoded,
+            {
+                "JHD": {
+                    "subtype": "modifier_part",
+                    "sparse_infill_density": "100%",
+                }
+            },
+        )
+
+    def test_parse_slice_stats_and_drc_checks(self) -> None:
+        slice_info_xml = (
+            '<config><plate>'
+            '<metadata key="prediction" value="2538"/>'
+            '<metadata key="weight" value="20.93"/>'
+            '<filament used_m="6.84"/>'
+            "</plate></config>"
+        )
+        gcode_sample = "\n".join(
+            [
+                "; total layer number = 3",
+                ";LAYER_CHANGE",
+                ";TYPE:Outer wall",
+                "G1 X10 Y10 E0.5 F1800",
+                ";LAYER_CHANGE",
+                ";TYPE:Overhang wall",
+                "G1 X20 Y10 E0.9 F1200",
+                ";LAYER_CHANGE",
+                ";TYPE:Bridge",
+                "G1 X30 Y10 E1.2 F1400",
+            ]
+        )
+        stats = parse_slice_stats(slice_info_xml, gcode_sample)
+        self.assertEqual(stats["estimated_seconds"], 2538)
+        self.assertEqual(stats["estimated_time_label"], "42m 18s")
+        self.assertEqual(stats["filament_weight_g"], 20.93)
+        self.assertEqual(stats["filament_length_m"], 6.84)
+        self.assertEqual(stats["layer_count"], 3)
+        self.assertEqual(format_seconds(3725), "1h 2m")
+
+        drc = analyze_gcode_drc(gcode_sample)
+        self.assertEqual(drc["outer_wall_moves"], 1)
+        self.assertEqual(drc["overhang_layer_count"], 1)
+        self.assertEqual(drc["bridge_layer_count"], 1)
+        self.assertEqual(drc["warnings"], [])
+
+        # Vanished outer wall case
+        vanished_gcode = ";LAYER_CHANGE\n;TYPE:Sparse infill\nG1 X5 Y5 E0.2\n"
+        drc_warn = analyze_gcode_drc(vanished_gcode)
+        self.assertEqual(drc_warn["outer_wall_moves"], 0)
+        self.assertEqual(len(drc_warn["warnings"]), 1)
+
+        # Fallback G-code footer parsing when slice_info.config is empty
+        fallback_gcode = "\n".join(
+            [
+                ";LAYER_CHANGE",
+                ";LAYER_CHANGE",
+                "; estimated printing time (normal mode) = 18m 12s",
+                "; filament used [g] = 11.45",
+                "; filament used [mm] = 3820.0",
+            ]
+        )
+        fb_stats = parse_slice_stats("", fallback_gcode)
+        self.assertEqual(fb_stats["estimated_time_label"], "18m 12s")
+        self.assertEqual(fb_stats["filament_weight_g"], 11.45)
+        self.assertEqual(fb_stats["filament_length_m"], 3.82)
+        self.assertEqual(fb_stats["layer_count"], 2)
+
+    def test_build_model_settings_escapes_xml_special_chars(self) -> None:
+        xml_str = build_model_settings_xml(
+            [
+                MeshPartInput(
+                    name='Bracket <M3> & "Pin"',
+                    vertices=[(0.0, 0.0, 0.0)],
+                    faces=[(0, 0, 0)],
+                    orca_config={"subtype": "normal_part", "wall_loops": "4"},
+                )
+            ]
+        )
+        root = ET.fromstring(xml_str)
+        part = root.find("object/part")
+        self.assertIsNotNone(part)
+        assert part is not None
+        meta = {m.attrib["key"]: m.attrib["value"] for m in part.findall("metadata")}
+        self.assertEqual(meta["name"], 'Bracket <M3> & "Pin"')
+        self.assertEqual(meta["wall_loops"], "4")
+
+
+if __name__ == "__main__":
+    unittest.main()

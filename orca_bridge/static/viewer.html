@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OrcaBridge Local G-Code Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      height: 100vh;
+      display: grid;
+      grid-template-columns: 1fr 350px;
+      overflow: hidden;
+    }
+    #viewport { position: relative; width: 100%; height: 100%; background: #11161d; }
+    canvas { width: 100%; height: 100%; display: block; }
+    #hud {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      background: rgba(15, 23, 42, 0.92);
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      color: #e2e8f0;
+    }
+    aside {
+      background: #0b1120;
+      border-left: 1px solid #1e293b;
+      padding: 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+    h2 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94a3b8; margin-bottom: 8px; }
+    .meta { font-size: 12px; color: #94a3b8; font-family: ui-monospace, SFMono-Regular, monospace; }
+    .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .stat { background: #111827; border: 1px solid #1e293b; border-radius: 8px; padding: 10px; }
+    .stat-label { font-size: 11px; color: #94a3b8; }
+    .stat-val { font-size: 16px; font-weight: 600; font-family: ui-monospace, monospace; margin-top: 2px; }
+    .control { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+    input[type="range"] { width: 100%; accent-color: #f97316; }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .actions { display: flex; flex-direction: column; gap: 8px; }
+    button {
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    button.primary { background: #ea580c; border-color: #ea580c; }
+    button:hover { opacity: 0.92; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 4px; border-bottom: 1px solid #1e293b; vertical-align: top; }
+    th { color: #94a3b8; font-weight: 500; }
+    code { font-family: ui-monospace, monospace; font-size: 11px; color: #cbd5e1; }
+    .warn {
+      background: rgba(217, 119, 6, 0.14);
+      border: 1px solid rgba(217, 119, 6, 0.45);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: #fde68a;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewport">
+    <canvas id="gcode-canvas"></canvas>
+    <div id="hud">Loading slice...</div>
+  </div>
+  <aside>
+    <div>
+      <h1>OrcaBridge Preview</h1>
+      <div id="job-meta" class="meta">Loading job...</div>
+    </div>
+
+    <div class="stats-grid">
+      <div class="stat"><div class="stat-label">Print Time</div><div id="stat-time" class="stat-val">--</div></div>
+      <div class="stat"><div class="stat-label">Filament</div><div id="stat-weight" class="stat-val">--</div></div>
+      <div class="stat"><div class="stat-label">Layers</div><div id="stat-layers" class="stat-val">--</div></div>
+      <div class="stat"><div class="stat-label">Length</div><div id="stat-len" class="stat-val">--</div></div>
+    </div>
+
+    <div id="drc-box"></div>
+
+    <div class="control">
+      <div class="row"><label for="max-layer">Max Layer</label><span id="max-layer-val" class="meta">1</span></div>
+      <input id="max-layer" type="range" min="1" max="1" value="1" />
+      <div class="row"><label for="min-layer">Min Layer</label><span id="min-layer-val" class="meta">1</span></div>
+      <input id="min-layer" type="range" min="1" max="1" value="1" />
+      <label class="row" style="margin-top:6px;">
+        <span>Show Travel Moves</span>
+        <input id="toggle-travel" type="checkbox" />
+      </label>
+      <label class="row">
+        <span>Render Extrusion Volume</span>
+        <input id="toggle-extrusion" type="checkbox" checked />
+      </label>
+    </div>
+
+    <div class="actions">
+      <button id="btn-open-orca" class="primary">Open in Orca Slicer</button>
+      <button id="btn-reslice">Re-Slice Latest Microversion</button>
+    </div>
+
+    <div>
+      <h2>Applied Onshape Overrides</h2>
+      <table>
+        <thead><tr><th>Part</th><th>Subtype / Overrides</th></tr></thead>
+        <tbody id="parts-body"></tbody>
+      </table>
+    </div>
+  </aside>
+
+  <script type="module">
+    import * as GCodePreview from 'https://esm.sh/gcode-preview@2.18.0';
+
+    const jobId = location.pathname.split('/').filter(Boolean).pop();
+    const canvas = document.getElementById('gcode-canvas');
+    const preview = GCodePreview.init({
+      canvas,
+      buildVolume: { x: 250, y: 250, z: 250 },
+      renderTravel: false,
+      renderExtrusion: true,
+      lineWidth: 0.45,
+      lineHeight: 0.2,
+    });
+
+    async function loadJob() {
+      const [jobRes, gcodeRes] = await Promise.all([
+        fetch('/api/job/' + jobId),
+        fetch('/api/job/' + jobId + '/gcode'),
+      ]);
+      const job = await jobRes.json();
+      const gcode = await gcodeRes.text();
+
+      document.getElementById('job-meta').textContent =
+        'Job ' + job.job_id + ' · mid ' + job.microversion_id.slice(0, 10);
+      document.getElementById('stat-time').textContent = job.stats.estimated_time_label;
+      document.getElementById('stat-weight').textContent = job.stats.filament_weight_g + ' g';
+      document.getElementById('stat-layers').textContent = String(job.stats.layer_count);
+      document.getElementById('stat-len').textContent = job.stats.filament_length_m + ' m';
+
+      const drcBox = document.getElementById('drc-box');
+      if (job.drc && Array.isArray(job.drc.warnings) && job.drc.warnings.length > 0) {
+        drcBox.innerHTML = job.drc.warnings
+          .map((w) => '<div class="warn">' + w + '</div>')
+          .join('');
+      }
+
+      const tbody = document.getElementById('parts-body');
+      tbody.innerHTML = '';
+      for (const p of job.parts || []) {
+        const tr = document.createElement('tr');
+        const entries = Object.entries(p.orca_config || {})
+          .map(([k, v]) => k + '=' + v)
+          .join(', ');
+        tr.innerHTML = '<td>' + p.name + '</td><td><code>' + entries + '</code></td>';
+        tbody.appendChild(tr);
+      }
+
+      preview.processGCode(gcode);
+      const total = Math.max(1, preview.layers.length);
+      const maxSlider = document.getElementById('max-layer');
+      const minSlider = document.getElementById('min-layer');
+      maxSlider.max = String(total);
+      maxSlider.value = String(total);
+      minSlider.max = String(total);
+      minSlider.value = '1';
+
+      const rerender = () => {
+        const start = Math.min(Number(minSlider.value), Number(maxSlider.value));
+        const end = Math.max(Number(minSlider.value), Number(maxSlider.value));
+        document.getElementById('min-layer-val').textContent = String(start);
+        document.getElementById('max-layer-val').textContent = String(end);
+        document.getElementById('hud').textContent = 'Layers ' + start + '–' + end + ' / ' + total;
+        preview.startLayer = start;
+        preview.endLayer = end;
+        preview.renderTravel = document.getElementById('toggle-travel').checked;
+        preview.renderExtrusion = document.getElementById('toggle-extrusion').checked;
+        preview.render();
+      };
+
+      maxSlider.addEventListener('input', rerender);
+      minSlider.addEventListener('input', rerender);
+      document.getElementById('toggle-travel').addEventListener('change', rerender);
+      document.getElementById('toggle-extrusion').addEventListener('change', rerender);
+      rerender();
+    }
+
+    document.getElementById('btn-open-orca').addEventListener('click', async () => {
+      await fetch('/api/open-orca/' + jobId, { method: 'POST' });
+    });
+
+    document.getElementById('btn-reslice').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-reslice');
+      btn.textContent = 'Re-slicing...';
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/reslice/' + jobId, { method: 'POST' });
+        const next = await res.json();
+        if (next.job_id) location.href = '/viewer/' + next.job_id;
+      } finally {
+        btn.textContent = 'Re-Slice Latest Microversion';
+        btn.disabled = false;
+      }
+    });
+
+    loadJob();
+  </script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+# OrcaBridge Local Daemon Configuration
+server:
+  host: "127.0.0.1"
+  port: 8765
+
+orca:
+  # Update these paths for your OS (macOS defaults shown):
+  # Windows: "C:/Program Files/OrcaSlicer/orca-slicer.exe"
+  # Linux:   "/usr/bin/orca-slicer"
+  binary: "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
+  printer_json: "~/Library/Application Support/OrcaSlicer/user/default/machine/My_Printer.json"
+  process_json: "~/Library/Application Support/OrcaSlicer/user/default/process/0.20mm_Standard.json"
+  filament_json: "~/Library/Application Support/OrcaSlicer/user/default/filament/Generic_PETG.json"
+  arrange: 0
+
+build_plate:
+  width_mm: 250
+  depth_mm: 250
+
+cache:
+  root_dir: "~/3dp_bridge"
+
+onshape:
+  base_url: "https://cad.onshape.com"
+  stl_angle_tolerance: 0.08
+  stl_chord_tolerance: 0.02

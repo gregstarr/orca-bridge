@@ -1,0 +1,6 @@
+{
+  "name": "OrcaBridge Workbench",
+  "description": "Additive-first CAD workflow workbench for Onshape OrcaPartConfig FeatureScript, multi-part Orca .3mf compilation, 3D G-code inspection, and local orca_bridge daemon setup.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

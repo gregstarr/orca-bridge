@@ -1,0 +1,384 @@
+# Additive-First CAD Workflow: Full Architecture & MVP Specification
+
+## 1. Project Vision & Architectural Principles
+
+Instead of building a monolithic 3D-printing CAD from scratch, this system composes a **three-layer additive manufacturing workflow** anchored on **Onshape** as the single source of geometric truth, **Orca Slicer** as the slicing engine, and **CalculiX** as the local process-simulation engine.
+
+### Core Design Constraints
+
+* **Reuse Over Reinvention:** Use mature public Onshape FeatureScripts and native tools wherever possible. Write custom FeatureScript only where no public equivalent exists (primarily slicer metadata tagging, tolerance test coupons, and lightweight geometric DRC).
+* **Zero Manual File Shuffling:** Users never browse a `Downloads` folder or manually drag STEP/STL files between CAD, slicer, and simulation tools.
+* **Non-Destructive Slicer Metadata:** Slicer overrides (walls, infill, modifiers, fuzzy skin, support blockers, filament slots, and pause layers) live parametrically inside Onshape so design revisions never require re-painting or re-configuring in Orca Slicer.
+* **Graceful Layer Independence:** Each layer stands alone. Layer 1 provides daily CAD value on its own; Layer 2 removes export/preview friction; Layer 3 attaches to Layer 2's local artifact cache for warp-prone parts.
+
+---
+
+## 2. Complete 18-Feature Capability Matrix
+
+| # | Capability | Layer | Implementation Strategy | Existing Tools / Public FeatureScripts | Custom Code Required |
+| --- | --- | --- | --- | --- | --- |
+| **1** | **DRC (nozzle, bridging, overhangs, layer height)** | L1 + L2 | Native **Draft Analysis** (`+Z`, 45°) for overhangs; custom FS for min wall thickness; Layer 2 G-code check for vanished Arachne walls. | Onshape Draft Analysis, Section View | Small FS (`FdmDrcLite`) + L2 G-code parser |
+| **2** | **Printed part visualization (text / thin walls)** | L2 | Headless Orca CLI slice rendered in local WebGL G-code viewer. | Orca Slicer CLI, `gcode-preview` | L2 local viewer & daemon |
+| **3** | **Printing tricks (teardrops, bridge counterbores)** | L1 | Use existing public FeatureScripts. | **Bridge Overhang**, **3D-Printing Hole** | None |
+| **4** | **Compliant mechanism tools** | L1 + L3 | Constrain flexures to integer multiples of `#line_w`; optional analytical strain table; CalculiX nonlinear FEA for large deformation. | Onshape Variable Studio, PrePoMax / CalculiX | Optional small FS (`FlexureCheck`) |
+| **5** | **Warping simulation & mitigation** | L1 + L3 | Mitigation geometry (mouse ears, base stress-relief slots) in L1; lumped-layer inherent-strain CalculiX warp & nozzle-strike solver in L3. | CalculiX (`ccx`), Gmsh, `pygccx` | Optional `MouseEar` FS + L3 warp worker |
+| **6** | **Modeled support tools** | L1 | Breakaway fins, buttresses, and sacrificial pillars in `Print_Prep` spaced by `#layer_h`. | Native Onshape modeling | None |
+| **7** | **Assembled view vs. print plate view** | L1 | Derived `Print_Prep` Part Studio using **Transform by Mate Connector** or public nesting script. | **Auto Layout**, Derived Part Studio | None |
+| **8** | **Embedded part modeling (magnets, nuts)** | L1 + L2 | Clearance cavity + **Bridge Overhang** roof + tagged ceiling face for automatic `M600`/pause layer injection. | **Bridge Overhang** | `OrcaPartConfig` / `PrintTag` FS + L2 `.3mf` pause injector |
+| **9** | **Modeled infill (strength / inertia)** | L1 + L2 + L3 | Macro ribbing & solid `modifier_part` volumes in L1/L2; optional SDF engine (PicoGK/Libfive) only for micro-lattices. | **Lighten**, **Hex Infill**, Orca Modifier Meshes | Handled by `OrcaPartConfig` (`modifier_part`) |
+| **10** | **Multimaterial / multicolor modeling** | L1 + L2 | Multi-body Part Studio with per-body `extruder` attribute mapped into Orca `.3mf`. | Native Onshape multi-body modeling | Handled by `OrcaPartConfig` (`extruder`) |
+| **11** | **Anisotropic layer-line FEA & orientation** | L3 | Orthotropic CalculiX / PrintFEA evaluation aligned to print-bed Z-axis. | CalculiX, FreeCAD PrintFEA / PrePoMax | Optional L3 orientation sweep script |
+| **12** | **Printer-calibrated fit classes** | L1 | Configured Variable Studio (`#fit_press`, `#fit_slide`, `#fit_pip`) driving native/public face offsets. | Onshape Variable Studio, **Move Face**, **Offset Faces** | None |
+| **13** | **Face-bound slicer metadata** | L1 + L2 | Per-part or thin offset modifier bodies carrying structured attributes compiled into Orca `.3mf` modifier meshes (avoiding fragile triangle paint strings). | Orca Modifier Volumes (including Precise Seam modifiers) | `OrcaPartConfig` / `PrintTag` FS + L2 `.3mf` compiler |
+| **14** | **"Crop & Print" test coupon generator** | L1 | Intersects a bounding box around a bore/snap, arrays 3 stepped tolerances (`-0.05`, `0`, `+0.05 mm`), and embosses labels. | None public | Small FS (`CouponCrop`) |
+| **15** | **Smart fastener & plastic-hardware primitives** | L1 | Existing public FeatureScripts for tapered heat-set inserts, thread-forming holes, and snap hooks. | **Heat Set Insert**, **3D-Printing Hole**, **Snap Hook** | None |
+| **16** | **Associative part splitting & auto-joinery** | L1 | Existing public split/joinery FeatureScripts driven by fit-class variables. | **Dovetail Joint**, **Butt Joint With Pin** | None |
+| **17** | **Anisotropic shrinkage & creep compensation** | L1 | Non-uniform XYZ **Transform → Scale** at the bottom of `Print_Prep` driven by filament profile variables. | Native Onshape Transform Scale | None |
+| **18** | **Live print-cost & waste HUD** | L2 | Headless Orca CLI statistics parsed and displayed in browser HUD / local viewer. | Orca Slicer CLI (`slice_info.config` / stats JSON) | L2 stats parser & HUD |
+
+---
+
+## 3. Full Three-Layer System Architecture
+
+### 3.1 Layer 1 — Authoring & DFM (In-Browser, Onshape)
+
+#### Document Topology (The "Print Prep" Pattern)
+
+1. **`Printer_Profiles` (Variable Studio):** Stores printer and filament parameters (`#nozzle`, `#layer_h`, `#line_w`, `#fit_press`, `#fit_slide`, `#fit_pip`, `#shrink_xy`, `#shrink_z`, `#overhang_max`). Configured via Onshape Configurations so switching profiles (e.g., `0.4mm PETG` vs. `0.25mm PLA`) updates clearances and shrinkage globally.
+2. **`Design_Studio` (Part Studio):** Mechanical assembly-oriented CAD referencing Variable Studio clearances and wall multiples.
+3. **`Print_Prep` (Derived Part Studio):** Derives finished bodies from `Design_Studio`, orients them onto the XY bed plane (`Z = 0`), adds print-only features (sacrificial supports, mouse ears, shrinkage scaling, modifier volumes), and attaches slicer attributes via `OrcaPartConfig`. Layer 2 always targets this tab.
+
+#### Minimal Custom FeatureScript Delta (3 Scripts Total)
+
+1. **`OrcaPartConfig` (MVP Core):** Attaches a structured `orca_config` attribute dictionary to selected solid bodies (and, in v2, creates thin `0.2 mm` modifier shells from selected faces for face-bound seams, fuzzy skin, and support blockers).
+2. **`CouponCrop` (Post-MVP):** Isolates a bounding box around a mating feature, patterns 3 tolerance variants flat on the XY bed, and embosses clearance labels.
+3. **`FdmDrcLite` (Post-MVP):** Runs at the bottom of `Print_Prep` to check wall thicknesses less than `2 * #line_w`, highlight problem faces via `addDebugEntities`, and output pause Z-heights in a Custom Table.
+
+---
+
+### 3.2 Layer 2 — Zero-Friction Onshape-to-Orca Bridge (Local Daemon + Browser Trigger)
+
+#### Architecture Overview
+
+Because FeatureScript is sandboxed with zero network/filesystem access and native Onshape exports strip custom attributes, Layer 2 bridges Onshape and Orca Slicer through a **local Python FastAPI daemon** triggered from the browser:
+
+* **Trigger Evolution:**
+* *MVP:* Single-click **Browser Bookmarklet** that reads the active Onshape tab URL (`did`, `wid`, `eid`) and POSTs to `[http://127.0.0.1:8765/api/slice](http://127.0.0.1:8765/api/slice)`.
+* *v2:* **Manifest V3 Chrome Extension** with keyboard shortcut (`Alt+Shift+P`), floating in-tab print-cost HUD, and buttons for **Open in Orca**, **Slice & Upload (Moonraker/Klipper)**, and **Simulate Warp (Layer 3)**.
+
+
+* **Deterministic Cache:** Stores every export under `~/3dp_bridge/<doc_id>/<element_id>/<microversion_id>/`, auto-archiving prior iterations so working prints are never overwritten.
+* **Orca `.3mf` Compiler (Modifier-First Strategy):** Instead of reverse-engineering Orca's brittle binary triangle-painting strings, Layer 2 maps body attributes directly to native Orca `.3mf` `<part subtype="...">` entries (`normal_part`, `modifier_part`, `negative_part`, `support_blocker`, `support_enforcer`) inside `Metadata/model_settings.config`, plus optional custom pause layer G-code.
+* **Headless Orca CLI + Preview:** Slices automatically in the background using configured printer/process/filament JSON presets, extracts `Metadata/plate_1.gcode` and print statistics, checks for missing thin walls/text in G-code, and renders the sliced result in a local browser viewer.
+
+---
+
+### 3.3 Layer 3 — Automated Warping & Nozzle-Strike Simulation Engine (Local Worker)
+
+#### Target Failure Mode
+
+During printing, newly deposited hot polymer cools and contracts against cooler lower layers and the heated bed. Residual tensile stress pulls corners upward (bed peel) and curls unsupported overhang lips upward. When upward Z-displacement $u_z$ at any active layer reaches roughly **50% to 100% of one layer height** (e.g., `0.10–0.20 mm` on a `0.20 mm` layer), the traveling print head strikes the hardened raised edge—causing layer shifts, skips, or knocking the part off the build plate.
+
+#### Zero-Friction Geometry Ingestion
+
+Layer 3 runs as an asynchronous background worker attached to the **Layer 2 Python Daemon**. Clicking **Simulate Warp** requires zero manual file exports because Layer 2 has already cached:
+
+1. The bed-aligned geometry (`+Z` normal to build plate).
+2. The headless-sliced **Orca G-code** (encoding actual wall loops, infill density, solid layers, and overhang regions).
+
+#### Solver Selection: Lumped-Layer Inherent Strain in CalculiX
+
+* **Rejected:** Full transient moving-heat-source thermo-mechanical FEA (e.g., custom Fortran subroutines like `OpenAM-SimCCX`) is too slow and hard to calibrate for iterative desktop FDM design.
+* **Selected:** **Lumped-Layer Inherent Strain (IS)** executed in **CalculiX (`ccx`)** orchestrated in Python via **`pygccx` / `PyCCX` + `Gmsh**`. Each newly activated macro-slab shrinks by a calibrated orthotropic effective contraction strain ($\epsilon^*_{xx}, \epsilon^*_{yy}, \epsilon^*_{zz}$), reducing solve time to **2–4 minutes per design iteration**.
+
+#### Layer 3 Processing Pipeline
+
+1. **G-Code-Informed Structured Hex (Voxel) Mesh:** Discretize the solid into Z-aligned hexahedral macro-slabs (e.g., 5–10 print layers = `1.0–2.0 mm` per slab). Assign local stiffness $E_{\text{local}}$ per voxel from Orca's G-code—full filament modulus for solid perimeter/floor voxels, reduced effective modulus (`15–25%`) for sparse infill voxels—so solid blocks accurately generate stronger curling forces than hollowed walls.
+2. **Nonlinear Bed-Adhesion Springs:** Attach all $Z = 0$ base nodes to a rigid bed using compression-stiff, **tension-cutoff nonlinear springs** parameterized by calibrated peel strength $\sigma_{\text{adhesion}}$. When local upward corner peel stress exceeds $\sigma_{\text{adhesion}}$, the spring releases and the corner physically lifts off.
+3. **Sequential Slab Activation (`*MODEL CHANGE, ADD`):** For each slab $k = 1 \dots N$, activate slab $k$ stress-free at its nominal Z-plane, apply a pseudo-thermal contraction step encoding inherent strain $\epsilon^*$, and solve nonlinear static equilibrium (`*STATIC, NLGEOM`).
+4. **In-Process Nozzle-Crash Scoring (Every Slab $k$):** Inspect top-surface vertical displacement $u_{z,\max}(k)$ relative to slab $k$'s nominal Z-plane:
+* **Green (Safe):** less than `0.5 * layer_height`
+* **Yellow (Rubbing Risk):** `0.5` to `1.0 * layer_height`
+* **Red (Nozzle-Crash Risk):** greater than `1.0 * layer_height`
+* Also record **Bed Peel Safety Factor** (tension / $\sigma_{\text{adhesion}}$) to pinpoint corners needing mouse ears or fillets, and run a final bed-release step (`*MODEL CHANGE, REMOVE`) for final post-cooldown flatness error $h_{\max}$.
+
+
+5. **One-Time 15-Minute Filament Calibration:** Print one standard cantilever warp test bar (e.g., `120 x 15 x 12 mm`) in your target filament on your actual printer, measure tip lift $h_{\max}$ with calipers, and run a short Python optimization script to fit $\epsilon^*_{\text{eff}}$ to your machine's real thermal environment.
+6. **Iterative Revision Scorecard:** Render a 3D VTK/WebGL displacement heatmap and track deltas across Onshape microversions (e.g., adding base stress-relief slots or corner fillets: `Peak Z-Curl: 0.32 mm → 0.06 mm [GREEN]`).
+
+---
+
+## 4. Detailed MVP Plan (Layers 1 & 2)
+
+### 4.1 MVP Objective
+
+Prove the complete CAD-to-slicer-to-viewer loop with minimal moving parts:
+
+1. Attach per-part slicer options directly to solid bodies inside an Onshape `Print_Prep` Part Studio.
+2. Trigger export and headless slicing in Orca Slicer CLI with one click from the browser.
+3. Inspect the sliced 3D toolpaths, layer-by-layer preview, and print telemetry in a local browser tab—with a one-click **Open in Orca Slicer** handoff.
+
+### 4.2 Explicit MVP Non-Goals (Deferred to v2+)
+
+* No full Chrome Extension (use a zero-install browser bookmarklet for MVP).
+* No face-level triangle painting or face-bound seam/fuzzy-skin shell generation (body-level overrides and manually modeled `modifier_part` bodies cover 90% of use cases first).
+* No automated `M600` pause injection, Moonraker/Klipper upload, or Layer 3 warping simulation yet.
+
+### 4.3 End-to-End MVP Data Flow
+
+```text
+[Onshape Print_Prep Tab]
+   │  (1) User assigns per-part overrides via `OrcaPartConfig` FeatureScript
+   │  (2) User clicks Browser Bookmarklet -> POST /api/slice {did, wid, eid, config}
+   ▼
+[Local Python FastAPI Daemon (127.0.0.1:8765)]
+   │  (3) Lock microversionId via Onshape REST API
+   │  (4) Query /parts + evaluateFeatureScript("orca_config") keyed by partId
+   │  (5) Export per-part binary STLs (mm, preserving Part Studio coordinates)
+   │  (6) Compile multi-part Orca-native `.3mf` (meshes + Metadata/model_settings.config)
+   │  (7) Execute `orca-slicer` CLI headlessly -> `sliced.gcode.3mf`
+   │  (8) Extract `Metadata/plate_1.gcode` + `Metadata/slice_info.config`
+   ▼
+[Local Web Viewer (http://127.0.0.1:8765/viewer/{job_id})]
+   │  (9) Renders interactive 3D G-code (`gcode-preview`) + layer scrubber + print stats
+   │  (10) Optional "Open in Orca Slicer" button launches GUI with `compiled.3mf`
+
+```
+
+---
+
+### 4.4 MVP Component 1: Onshape FeatureScript (`OrcaPartConfig`)
+
+#### Design Choice: `setAttribute` Over Part-Name Encoding
+
+Encoding settings in part names (e.g., `housing_w4_i25_gyroid`) breaks readability and scales poorly. Instead, `OrcaPartConfig` stores a structured map directly on selected bodies using `setAttribute`:
+
+```javascript
+setAttribute(context, {
+    "entities" : definition.parts,
+    "name" : "orca_config",
+    "attribute" : configMap
+});
+
+```
+
+#### MVP 8-Key Per-Part Override Schema
+
+Attribute keys match Orca Slicer's native `model_settings.config` keys verbatim to eliminate translation maps:
+
+| Onshape UI Control | Attribute / Orca Key | Type / Allowed Values | MVP Purpose |
+| --- | --- | --- | --- |
+| **Part Role** | `subtype` | `normal_part`, `modifier_part`, `negative_part`, `support_blocker`, `support_enforcer` | Turns any Onshape solid into an Orca modifier zone, negative cutout, or support volume. |
+| **Wall Loops** | `wall_loops` | Integer (`1`–`20`, optional toggle) | Local reinforcement or perimeter-matched compliant flexures. |
+| **Infill Density** | `sparse_infill_density` | String percentage (`"0%"`–`"100%"`, optional toggle) | Localized strength, weight, or rotational inertia control. |
+| **Infill Pattern** | `sparse_infill_pattern` | `gyroid`, `grid`, `cubic`, `rectilinear`, `alignedrectilinear`, `triangles` | Directional stiffness or print-speed overrides. |
+| **Top Shell Layers** | `top_shell_layers` | Integer (`0`–`20`, optional toggle) | Exposed infill grates or reinforced top skins. |
+| **Bottom Shell Layers** | `bottom_shell_layers` | Integer (`0`–`20`, optional toggle) | Open bottoms or stiffer base floors. |
+| **Fuzzy Skin** | `fuzzy_skin` | `none`, `outside`, `all` | Localized textured grip on parts or modifier volumes. |
+| **Filament / Extruder** | `extruder` | Integer (`1`–`16`, optional toggle) | Multimaterial / multicolor slot assignment. |
+| **Enable Support** | `enable_support` | Boolean (`"0"` / `"1"`, optional toggle) | Suppress auto-supports on parts that already have modeled supports. |
+
+*(Only toggled/overridden keys are written into `configMap`, allowing all unconfigured settings to inherit cleanly from the base Orca process JSON.)*
+
+#### Deterministic `partId` Alignment Pattern (Critical Onshape API Detail)
+
+Onshape `transientId` strings are only guaranteed consistent within a single document microversion. To map FeatureScript attributes cleanly to exported meshes:
+
+1. Layer 2 first calls `GET /api/v6/documents/d/{did}/w/{wid}/currentmicroversion` to obtain `microversionId` (`mid`).
+2. All subsequent calls (`GET .../m/{mid}/e/{eid}/parts`, `POST .../m/{mid}/e/{eid}/featurescript`, and STL exports) target **`m/{mid}`** instead of `w/{wid}`.
+3. The Layer 2 readback call invokes `evaluateFeatureScript` with a tiny inline lambda that queries all bodies carrying `"orca_config"` and returns a map of `{ transientId: attribute }`, which matches the `partId` field from `/parts` 1-to-1 at that microversion.
+
+```javascript
+// Inline FeatureScript evaluated by Layer 2 via POST /featurescript
+function(context is Context, queries is map) {
+    var result = {};
+    var taggedBodies = evaluateQuery(context, qHasAttribute(qAllModifiableSolidBodies(), "orca_config"));
+    for (var body in taggedBodies) {
+        var attrs = getAttributes(context, { "entities" : body, "name" : "orca_config" });
+        if (size(attrs) > 0) {
+            // Last applied OrcaPartConfig wins if stacked
+            result[body.transientId] = attrs[size(attrs) - 1];
+        }
+    }
+    return result;
+}
+
+```
+
+---
+
+### 4.5 MVP Component 2: One-Click Browser Bookmarklet
+
+A bookmarklet avoids Chrome extension packaging, manifest review, and store permissions during MVP development. Clicking it while on any Onshape Part Studio tab sends the active URL context to the local daemon and opens the preview tab:
+
+```javascript
+javascript:(async()=>{
+  const m = location.pathname.match(/\/documents\/([^/]+)\/([wv])\/([^/]+)\/e\/([^/]+)/);
+  if (!m) { alert('Open an Onshape Part Studio tab first.'); return; }
+  const params = new URLSearchParams(location.search);
+  const payload = {
+    did: m[1], wvm: m[2], wvmid: m[3], eid: m[4],
+    configuration: params.get('configuration') || ''
+  };
+  try {
+    const res = await fetch('http://127.0.0.1:8765/api/slice', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || 'Slice failed');
+    window.open(`http://127.0.0.1:8765/viewer/${data.job_id}`, 'orca_bridge_viewer');
+  } catch (err) {
+    alert('Orca Bridge error: ' + err.message);
+  }
+})();
+
+```
+
+*Note:* The FastAPI server must enable CORS (`allow_origins=["[https://cad.onshape.com](https://cad.onshape.com)"]`) and Private Network Access headers (`Access-Control-Allow-Private-Network: true`) so Chrome allows HTTPS `cad.onshape.com` to fetch `[http://127.0.0.1:8765](http://127.0.0.1:8765)`.
+
+---
+
+### 4.6 MVP Component 3: Local Python FastAPI Daemon (`orca_bridge`)
+
+#### Proposed Repository Layout
+
+```text
+orca_bridge/
+├── config.yaml              # Orca binary path, printer/process/filament JSON paths, cache dir
+├── .env                     # ONSHAPE_ACCESS_KEY, ONSHAPE_SECRET_KEY (never committed)
+├── requirements.txt         # fastapi, uvicorn, httpx, trimesh, lxml, pyyaml, python-dotenv
+├── app.py                   # FastAPI endpoints: /api/slice, /api/job/{id}, /api/open-orca/{id}, /viewer/{id}
+├── onshape_client.py        # Microversion lock, /parts fetch, evaluateFeatureScript, per-part STL export
+├── threemf_compiler.py      # Builds Orca-compatible OPC `.3mf` + `Metadata/model_settings.config`
+├── orca_runner.py           # Subprocess wrapper for headless `orca-slicer` CLI + stats/G-code extractor
+└── static/
+    └── viewer.html          # Local 3D G-code visualizer (`gcode-preview` + layer slider + telemetry)
+
+```
+
+#### Orca `.3mf` Package Structure (`threemf_compiler.py`)
+
+All parts from the Onshape `Print_Prep` studio are assembled into a single Orca multi-part `<object>` so that `normal_part` bodies and overlapping `modifier_part` / `negative_part` / `support_blocker` volumes remain spatially locked together without being separated onto different coordinates:
+
+* **Coordinate Preservation:** Export STLs in `millimeter` units with Onshape's default Part Studio coordinate frame. Shift the entire assembly uniformly in XY/Z only if needed so its bounding-box minimum sits on `Z = 0` and centered on the configured build plate (`--arrange 0` disables Orca auto-repositioning).
+* **Archive Layout:**
+```text
+compiled.3mf (ZIP)
+├── [Content_Types].xml
+├── _rels/.rels
+├── 3D/
+│   ├── 3dmodel.model               # Root assembly referencing 3D/Objects/object_1.model
+│   ├── _rels/3dmodel.model.rels
+│   └── Objects/
+│       └── object_1.model          # Mesh objects (one <object id="k"> per exported Onshape part)
+└── Metadata/
+    └── model_settings.config       # Maps each part ID to subtype + per-part Orca settings
+
+```
+
+
+* **Example `Metadata/model_settings.config`:**
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<config>
+  <object id="1">
+    <metadata key="name" value="Print_Prep"/>
+    <metadata key="extruder" value="1"/>
+    <part id="1" subtype="normal_part">
+      <metadata key="name" value="Main_Body"/>
+      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
+      <metadata key="wall_loops" value="4"/>
+      <metadata key="sparse_infill_density" value="25%"/>
+      <metadata key="sparse_infill_pattern" value="gyroid"/>
+    </part>
+    <part id="2" subtype="modifier_part">
+      <metadata key="name" value="Bore_Reinforcement"/>
+      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
+      <metadata key="wall_loops" value="6"/>
+      <metadata key="sparse_infill_density" value="100%"/>
+    </part>
+  </object>
+</config>
+
+```
+
+
+
+#### Headless Orca Slicer CLI Execution (`orca_runner.py`)
+
+```bash
+orca-slicer \
+  --load-settings "/path/to/printer.json;/path/to/process.json" \
+  --load-filaments "/path/to/filament.json" \
+  --arrange 0 \
+  --slice 1 \
+  --export-3mf "/path/to/cache/<job_id>/sliced.gcode.3mf" \
+  "/path/to/cache/<job_id>/compiled.3mf"
+
+```
+
+After slicing completes:
+
+1. Unzip `Metadata/plate_1.gcode` from `sliced.gcode.3mf` (streaming it to `/api/job/{job_id}/gcode`).
+2. Parse `Metadata/slice_info.config` (and/or G-code header comments) for estimated print time, filament weight (g), filament length (m), and layer count.
+3. Expose `POST /api/open-orca/{job_id}` to spawn the desktop Orca Slicer GUI directly on `compiled.3mf` (or `sliced.gcode.3mf`) for final manual tweaking when desired.
+
+---
+
+### 4.7 MVP Component 4: Local Web G-Code Visualizer (`static/viewer.html`)
+
+Served directly by FastAPI with zero frontend build step required:
+
+* **3D Renderer:** [`gcode-preview`](https://github.com/remcoder/gcode-preview) (Three.js-based MIT library) loaded via ESM CDN or vendored locally.
+* **Core UI Controls:**
+* **Layer Scrubber (Min/Max Z-Layer Sliders):** Scrub through individual layers to inspect thin walls, overhangs, bridge spans, internal clearances, and modifier-zone infill transitions.
+* **View Toggles:** Show/hide travel moves, render extruded volume vs. thin lines, and color-code by feature type (outer wall, inner wall, overhang, bridge, infill, support).
+* **Telemetry Sidebar:** Displays print time, filament mass, layer count, active Orca profile, and a read-only table of every Onshape part + applied `orca_config` override so you can verify your attributes took effect.
+* **Action Buttons:** **Open in Orca Slicer** and **Re-Slice Latest Microversion** (triggers a fresh pull from Onshape without even leaving the viewer tab).
+
+
+
+---
+
+## 5. Step-by-Step MVP Build Roadmap (For AI Studio Implementation)
+
+Execute these five milestones in order; each produces a testable artifact before moving to the next:
+
+1. **Milestone 1 — Ground-Truth Orca `.3mf` & CLI Probe (30 min):**
+* Manually create a 2-body test project in your installed Orca Slicer (1 `normal_part` + 1 overlapping `modifier_part` with custom `wall_loops` and `sparse_infill_density`), save as `.3mf`, unzip it, and record the exact `3dmodel.model` and `Metadata/model_settings.config` XML schema for your Orca version.
+* Run `orca-slicer --help` and test a single headless CLI slice on that reference `.3mf` to confirm exact CLI flag names and exported JSON/profile paths.
+
+
+2. **Milestone 2 — Onshape `OrcaPartConfig` FeatureScript:**
+* Write and publish the FeatureScript implementing the 8-key schema with toggleable overrides and `setAttribute(..., "orca_config", ...)`.
+* Verify on a simple 2-part test studio (e.g., a test block + overlapping reinforcement modifier cylinder).
+
+
+3. **Milestone 3 — `onshape_client.py` & `threemf_compiler.py`:**
+* Generate an Onshape Personal API Key (Access Key + Secret Key) in the Onshape Developer Portal.
+* Implement microversion locking, `/parts` + `evaluateFeatureScript` attribute readback, binary STL export, and `.3mf` compilation mirroring Milestone 1's verified XML structure.
+* Validation test: open the Python-generated `compiled.3mf` in Orca Slicer GUI and confirm all per-part overrides and modifier subtypes appear intact.
+
+
+4. **Milestone 4 — `orca_runner.py`, FastAPI Server & Web Viewer:**
+* Wire headless `orca-slicer` CLI execution, `plate_1.gcode` + `slice_info.config` extraction, and `static/viewer.html` with `gcode-preview` and layer scrubbing.
+* Add the **Open in Orca Slicer** endpoint.
+
+
+5. **Milestone 5 — Browser Bookmarklet & End-to-End Test:**
+* Configure CORS + `Access-Control-Allow-Private-Network` middleware in `app.py`.
+* Install the bookmarklet, click it from the Onshape test studio, and verify the full loop completes end-to-end in under 10 seconds.
+
+
+
+---
+
+## 6. Post-MVP Expansion Path
+
+Once the MVP loop is solid and in daily use, bolt on features incrementally without rewriting the core:
+
+1. **v1.1 — Face-Bound Modifiers & Pauses:** Extend `OrcaPartConfig` to generate thin `0.2 mm` offset modifier shells from selected faces (for Precise Seam, Fuzzy Skin, and Support Blockers) and tag cavity roofs for automatic `M600` pause injection.
+2. **v1.2 — G-Code Thin-Wall DRC & Print-Cost HUD:** Add a Python G-code analyzer checking for missing thin walls/text, wrap the bookmarklet in a lightweight Chrome Extension with an in-tab HUD, and add direct Moonraker/Klipper upload.
+3. **v2.0 — Layer 3 Warping & Nozzle-Strike Worker:** Add `/api/simulate-warp/{job_id}` consuming Layer 2's cached geometry and `plate_1.gcode`, running the calibrated CalculiX inherent-strain slab solver with tension-cutoff bed springs and returning a Z-curl nozzle-crash heatmap inside the same local web viewer.

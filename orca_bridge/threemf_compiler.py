@@ -1,0 +1,382 @@
+"""Pure-Python binary STL reader & multi-part Orca Slicer .3mf OPC compiler.
+
+Zero native/C-extension dependencies: parses binary (and ASCII fallback) millimeter STLs
+directly using Python's standard library, deduplicates shared vertices, shifts the entire
+assembly uniformly onto Z = 0 centered on the configured build plate, and writes a valid
+Orca-native multi-part .3mf archive with Metadata/model_settings.config.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+import struct
+from typing import Any
+from xml.sax.saxutils import escape
+import zipfile
+
+
+ORDERED_ORCA_KEYS = (
+    "wall_loops",
+    "sparse_infill_density",
+    "sparse_infill_pattern",
+    "top_shell_layers",
+    "bottom_shell_layers",
+    "fuzzy_skin",
+    "extruder",
+    "enable_support",
+)
+
+Vertex = tuple[float, float, float]
+Triangle = tuple[int, int, int]
+
+
+@dataclass
+class MeshPartInput:
+    name: str
+    vertices: list[Vertex]
+    faces: list[Triangle]
+    orca_config: dict[str, Any]
+
+
+def read_stl_mesh(stl_path: Path) -> tuple[list[Vertex], list[Triangle]]:
+    """Load a binary or ASCII STL file into indexed (vertices, faces) lists."""
+    data = stl_path.read_bytes()
+    if len(data) < 84:
+        raise ValueError(f"STL file too small ({len(data)} bytes): {stl_path}")
+
+    tri_count = struct.unpack_from("<I", data, 80)[0]
+    expected_binary_len = 84 + tri_count * 50
+
+    if expected_binary_len == len(data):
+        return _parse_binary_stl(data, tri_count)
+
+    # ASCII fallback if file starts with "solid"
+    if data[:5].lower() == b"solid":
+        return _parse_ascii_stl(data.decode("utf-8", errors="replace"))
+
+    raise ValueError(
+        f"Unrecognized STL layout for {stl_path.name}: size={len(data)}, expected={expected_binary_len}"
+    )
+
+
+def _parse_binary_stl(data: bytes, tri_count: int) -> tuple[list[Vertex], list[Triangle]]:
+    vert_index: dict[tuple[int, int, int], int] = {}
+    vertices: list[Vertex] = []
+    faces: list[Triangle] = []
+
+    offset = 84
+    unpack = struct.Struct("<12fH").unpack_from
+
+    for _ in range(tri_count):
+        vals = unpack(data, offset)
+        offset += 50
+        # vals[0:3] is normal; vals[3:12] are v1, v2, v3
+        tri: list[int] = []
+        for base in (3, 6, 9):
+            x, y, z = vals[base], vals[base + 1], vals[base + 2]
+            key = (round(x * 10000), round(y * 10000), round(z * 10000))
+            idx = vert_index.get(key)
+            if idx is None:
+                idx = len(vertices)
+                vert_index[key] = idx
+                vertices.append((float(x), float(y), float(z)))
+            tri.append(idx)
+        if tri[0] != tri[1] and tri[1] != tri[2] and tri[2] != tri[0]:
+            faces.append((tri[0], tri[1], tri[2]))
+
+    return vertices, faces
+
+
+def _parse_ascii_stl(text: str) -> tuple[list[Vertex], list[Triangle]]:
+    vert_index: dict[tuple[int, int, int], int] = {}
+    vertices: list[Vertex] = []
+    faces: list[Triangle] = []
+    cur: list[int] = []
+
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("vertex "):
+            parts = stripped.split()
+            if len(parts) >= 4:
+                x, y, z = float(parts[1]), float(parts[2]), float(parts[3])
+                key = (round(x * 10000), round(y * 10000), round(z * 10000))
+                idx = vert_index.get(key)
+                if idx is None:
+                    idx = len(vertices)
+                    vert_index[key] = idx
+                    vertices.append((x, y, z))
+                cur.append(idx)
+                if len(cur) == 3:
+                    if cur[0] != cur[1] and cur[1] != cur[2] and cur[2] != cur[0]:
+                        faces.append((cur[0], cur[1], cur[2]))
+                    cur = []
+    return vertices, faces
+
+
+def write_binary_stl(dest_path: Path, vertices: list[Vertex], faces: list[Triangle]) -> Path:
+    """Write an indexed mesh out as a standard binary STL (useful for tests & probes)."""
+    header = b"OrcaBridge Binary STL".ljust(80, b" ")
+    chunks = [header, struct.pack("<I", len(faces))]
+    pack = struct.Struct("<12fH").pack
+
+    for v1_i, v2_i, v3_i in faces:
+        a = vertices[v1_i]
+        b = vertices[v2_i]
+        c = vertices[v3_i]
+        ux, uy, uz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+        vx, vy, vz = c[0] - a[0], c[1] - a[1], c[2] - a[2]
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
+        chunks.append(
+            pack(
+                nx / mag,
+                ny / mag,
+                nz / mag,
+                a[0],
+                a[1],
+                a[2],
+                b[0],
+                b[1],
+                b[2],
+                c[0],
+                c[1],
+                c[2],
+                0,
+            )
+        )
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dest_path.write_bytes(b"".join(chunks))
+    return dest_path
+
+
+def load_stl_part(name: str, stl_path: Path, orca_config: dict[str, Any]) -> MeshPartInput:
+    vertices, faces = read_stl_mesh(stl_path)
+    return MeshPartInput(
+        name=name,
+        vertices=vertices,
+        faces=faces,
+        orca_config=dict(orca_config or {}),
+    )
+
+
+def _xml_attr(value: str) -> str:
+    return escape(value, {'"': "&quot;", "'": "&apos;"})
+
+
+def _deterministic_uuid(index: int) -> str:
+    return f"{index:08x}-61cb-4c03-9d28-80fed5dfa1dc"
+
+
+def build_model_settings_xml(
+    parts: list[MeshPartInput],
+    assembly_name: str = "Print_Prep",
+    plate_center: tuple[float, float] = (125.0, 125.0),
+) -> str:
+    assembly_obj_id = len(parts) + 1
+    part_blocks: list[str] = []
+    for idx, part in enumerate(parts, start=1):
+        subtype = str(part.orca_config.get("subtype") or "normal_part")
+        meta_lines = [
+            f'      <metadata key="name" value="{_xml_attr(part.name)}"/>',
+            '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
+            f'      <metadata key="source_file" value="{_xml_attr(part.name)}.stl"/>',
+            f'      <metadata key="source_object_id" value="{idx - 1}"/>',
+            '      <metadata key="source_volume_id" value="0"/>',
+            '      <metadata key="source_offset_x" value="0"/>',
+            '      <metadata key="source_offset_y" value="0"/>',
+            '      <metadata key="source_offset_z" value="0"/>',
+        ]
+        for key in ORDERED_ORCA_KEYS:
+            if key in part.orca_config and part.orca_config[key] is not None:
+                val = str(part.orca_config[key])
+                meta_lines.append(f'      <metadata key="{key}" value="{_xml_attr(val)}"/>')
+        meta_lines.append(f'      <mesh_stat face_count="{len(part.faces)}" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>')
+
+        part_blocks.append(
+            f'    <part id="{idx}" subtype="{_xml_attr(subtype)}">\n'
+            + "\n".join(meta_lines)
+            + "\n    </part>"
+        )
+
+    cx, cy = plate_center
+    total_faces = sum(len(p.faces) for p in parts)
+    return "\n".join(
+        [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            "<config>",
+            f'  <object id="{assembly_obj_id}">',
+            f'    <metadata key="name" value="{_xml_attr(assembly_name)}"/>',
+            '    <metadata key="extruder" value="1"/>',
+            f'    <metadata face_count="{total_faces}"/>',
+            *part_blocks,
+            "  </object>",
+            "  <plate>",
+            '    <metadata key="plater_id" value="1"/>',
+            f'    <metadata key="plater_name" value="{_xml_attr(assembly_name)}"/>',
+            '    <metadata key="locked" value="false"/>',
+            "    <model_instance>",
+            f'      <metadata key="object_id" value="{assembly_obj_id}"/>',
+            '      <metadata key="instance_id" value="0"/>',
+            '      <metadata key="identify_id" value="101"/>',
+            "    </model_instance>",
+            "  </plate>",
+            "  <assemble>",
+            f'    <assemble_item object_id="{assembly_obj_id}" instance_id="0" transform="1 0 0 0 1 0 0 0 1 {cx:.2f} {cy:.2f} 0" offset="0 0 0"/>',
+            "  </assemble>",
+            "</config>",
+        ]
+    )
+
+
+def compile_orca_3mf(
+    parts: list[MeshPartInput],
+    output_path: Path,
+    assembly_name: str = "Print_Prep",
+    bed_size: tuple[float, float] = (250.0, 250.0),
+) -> dict[str, Any]:
+    """Compile all Print_Prep parts into a single multi-part Orca-compatible .3mf ZIP."""
+    if not parts:
+        raise ValueError("Cannot compile .3mf with zero solid parts.")
+
+    min_x = min_y = min_z = float("inf")
+    max_x = max_y = float("-inf")
+
+    for part in parts:
+        if not part.vertices or not part.faces:
+            raise ValueError(f"Part '{part.name}' contains empty mesh geometry.")
+        for vx, vy, vz in part.vertices:
+            if vx < min_x:
+                min_x = vx
+            if vx > max_x:
+                max_x = vx
+            if vy < min_y:
+                min_y = vy
+            if vy > max_y:
+                max_y = vy
+            if vz < min_z:
+                min_z = vz
+
+    shift_x = -(min_x + max_x) / 2.0
+    shift_y = -(min_y + max_y) / 2.0
+    shift_z = -min_z
+
+    plate_center = (bed_size[0] / 2.0, bed_size[1] / 2.0)
+    assembly_obj_id = len(parts) + 1
+
+    object_chunks: list[str] = []
+    total_triangles = 0
+
+    for idx, part in enumerate(parts, start=1):
+        total_triangles += len(part.faces)
+        verts_xml = "\n".join(
+            f'          <vertex x="{vx + shift_x:.4f}" y="{vy + shift_y:.4f}" z="{vz + shift_z:.4f}"/>'
+            for vx, vy, vz in part.vertices
+        )
+        tris_xml = "\n".join(
+            f'          <triangle v1="{f0}" v2="{f1}" v3="{f2}"/>'
+            for f0, f1, f2 in part.faces
+        )
+        object_chunks.append(
+            "\n".join(
+                [
+                    f'    <object id="{idx}" p:UUID="{_deterministic_uuid(idx)}" type="model">',
+                    "      <mesh>",
+                    "        <vertices>",
+                    verts_xml,
+                    "        </vertices>",
+                    "        <triangles>",
+                    tris_xml,
+                    "        </triangles>",
+                    "      </mesh>",
+                    "    </object>",
+                ]
+            )
+        )
+
+    object_model_xml = "\n".join(
+        [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">',
+            '  <metadata name="BambuStudio:3mfVersion">1</metadata>',
+            "  <resources>",
+            *object_chunks,
+            "  </resources>",
+            "  <build/>",
+            "</model>",
+        ]
+    )
+
+    component_refs = "\n".join(
+        f'        <component p:path="/3D/Objects/object_1.model" objectid="{idx}" p:UUID="{_deterministic_uuid(100 + idx)}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>'
+        for idx in range(1, len(parts) + 1)
+    )
+
+    root_model_xml = "\n".join(
+        [
+            '<?xml version="1.0" encoding="UTF-8"?>',
+            '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">',
+            '  <metadata name="Application">OrcaSlicer-2.5.3</metadata>',
+            '  <metadata name="BambuStudio:3mfVersion">1</metadata>',
+            f'  <metadata name="Title">{_xml_attr(assembly_name)}</metadata>',
+            "  <resources>",
+            f'    <object id="{assembly_obj_id}" p:UUID="{_deterministic_uuid(assembly_obj_id)}" type="model">',
+            "      <components>",
+            component_refs,
+            "      </components>",
+            "    </object>",
+            "  </resources>",
+            f'  <build p:UUID="{_deterministic_uuid(900)}">',
+            f'    <item objectid="{assembly_obj_id}" p:UUID="{_deterministic_uuid(901)}" transform="1 0 0 0 1 0 0 0 1 {plate_center[0]:.2f} {plate_center[1]:.2f} 0" printable="1"/>',
+            "  </build>",
+            "</model>",
+        ]
+    )
+
+    content_types_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
+  <Default Extension="config" ContentType="text/xml"/>
+</Types>
+"""
+
+    root_rels_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>
+"""
+
+    model_rels_xml = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Target="/3D/Objects/object_1.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>
+</Relationships>
+"""
+
+    model_settings_xml = build_model_settings_xml(
+        parts, assembly_name=assembly_name, plate_center=plate_center
+    )
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", content_types_xml)
+        zf.writestr("_rels/.rels", root_rels_xml)
+        zf.writestr("3D/3dmodel.model", root_model_xml)
+        zf.writestr("3D/_rels/3dmodel.model.rels", model_rels_xml)
+        zf.writestr("3D/Objects/object_1.model", object_model_xml)
+        zf.writestr("Metadata/model_settings.config", model_settings_xml)
+
+    return {
+        "output_path": str(output_path),
+        "part_count": len(parts),
+        "total_triangles": total_triangles,
+        "ground_shift_mm": [
+            round(shift_x, 4) + 0.0,
+            round(shift_y, 4) + 0.0,
+            round(shift_z, 4) + 0.0,
+        ],
+    }
