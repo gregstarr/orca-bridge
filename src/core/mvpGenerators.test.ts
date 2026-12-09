@@ -69,6 +69,8 @@ test('generatePythonDaemonFiles produces syntactically valid Python modules with
   const files = generatePythonDaemonFiles(cfg);
 
   const byPath = new Map(files.map((f) => [f.path, f]));
+  assert.ok(byPath.has('orca_bridge/pyproject.toml'));
+  assert.ok(byPath.has('orca_bridge/.python-version'));
   assert.ok(byPath.has('orca_bridge/app.py'));
   assert.ok(byPath.has('orca_bridge/onshape_client.py'));
   assert.ok(byPath.has('orca_bridge/threemf_compiler.py'));
@@ -77,6 +79,16 @@ test('generatePythonDaemonFiles produces syntactically valid Python modules with
   assert.ok(byPath.has('orca_bridge/bookmarklet.js'));
   assert.ok(byPath.has('orca_bridge/static/viewer.html'));
   assert.ok(byPath.has('orca_bridge/test_bridge.py'));
+
+  // Validate pyproject.toml parses cleanly with Python 3.11 tomllib
+  execFileSync(
+    'python3',
+    [
+      '-c',
+      'import sys, tomllib; d = tomllib.loads(sys.stdin.read()); assert d["project"]["name"] == "orca-bridge"; assert d["tool"]["uv"]["package"] is False',
+    ],
+    { input: byPath.get('orca_bridge/pyproject.toml')!.content, stdio: ['pipe', 'pipe', 'pipe'] },
+  );
 
   const appCode = byPath.get('orca_bridge/app.py')!.content;
   assert.ok(appCode.includes('Access-Control-Allow-Private-Network'));

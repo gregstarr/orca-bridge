@@ -23,7 +23,7 @@ export interface DaemonSetupConfig {
 
 export interface GeneratedRepoFile {
   path: string;
-  language: 'python' | 'yaml' | 'html' | 'markdown' | 'text' | 'env';
+  language: 'python' | 'yaml' | 'toml' | 'html' | 'markdown' | 'text' | 'env';
   summary: string;
   content: string;
 }
@@ -94,12 +94,33 @@ ONSHAPE_ACCESS_KEY="YOUR_ONSHAPE_ACCESS_KEY"
 ONSHAPE_SECRET_KEY="YOUR_ONSHAPE_SECRET_KEY"
 `;
 
-  const requirementsTxt = `fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-httpx>=0.27.0
-pyyaml>=6.0.2
-python-dotenv>=1.0.1
-pytest>=8.3.0
+  const pyprojectToml = `[project]
+name = "orca-bridge"
+version = "0.1.0"
+description = "Local FastAPI bridge from Onshape Print_Prep Part Studios to headless Orca Slicer CLI and 3D G-code preview."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.1",
+    "pyyaml>=6.0.2",
+    "uvicorn[standard]>=0.30.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+python_files = ["test_*.py"]
+`;
+
+  const pythonVersion = `3.11
 `;
 
   const bookmarkletJs = `// Paste this entire single line as the URL of a browser bookmark named "Slice in OrcaBridge":
@@ -1850,30 +1871,29 @@ if __name__ == "__main__":
 
 Zero-friction bridge from an Onshape \`Print_Prep\` Part Studio to headless Orca Slicer CLI and a local 3D G-code viewer.
 
-## Quick Start
+## Quick Start (Managed with \`uv\`)
 
-1. **Run the zero-dependency offline verification suite right away:**
+1. **Sync dependencies and run the offline test suite:**
    \`\`\`bash
    cd orca_bridge
-   python3 -m unittest test_bridge.py -v
+   uv sync
+   uv run pytest -v
+   # (Or with zero installs: python3 -m unittest test_bridge.py -v)
    \`\`\`
 
 2. **Verify Milestone 1 (Ground-Truth \`.3mf\` & CLI Probe):**
    - Open \`samples/compiled_reference.3mf\` in Orca Slicer GUI and verify all 3 bodies (\`normal_part\`, \`modifier_part\`, \`support_blocker\`) load locked together with overrides intact.
    - Inspect any Orca-exported \`.3mf\` or check your local CLI flags:
      \`\`\`bash
-     python3 probe_orca.py inspect samples/compiled_reference.3mf --dump-xml
-     python3 probe_orca.py cli-check --orca "${cfg.orcaBinaryPath}"
+     uv run probe_orca.py inspect samples/compiled_reference.3mf --dump-xml
+     uv run probe_orca.py cli-check --orca "${cfg.orcaBinaryPath}"
      \`\`\`
 
 3. **Install Milestone 2 (Onshape FeatureScript):**
    In Onshape, create a Feature Studio named \`OrcaPartConfig\`, paste \`../featurescript/OrcaPartConfig.fs\`, commit a named version, and add **Orca Part Config** to your toolbar.
 
-4. **Install Python daemon dependencies & configure credentials:**
+4. **Configure credentials & Orca profile paths:**
    \`\`\`bash
-   python3 -m venv .venv
-   source .venv/bin/activate   # Windows: .venv\\Scripts\\activate
-   pip install -r requirements.txt
    cp .env.example .env
    # Add ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY in .env
    # Verify binary and profile JSON paths in config.yaml
@@ -1881,12 +1901,14 @@ Zero-friction bridge from an Onshape \`Print_Prep\` Part Studio to headless Orca
 
 5. **Launch the local daemon:**
    \`\`\`bash
-   python app.py
+   uv run app.py
    \`\`\`
    Verify health at \`http://127.0.0.1:${cfg.port}/api/health\`, install the bookmarklet from \`bookmarklet.js\`, and click it from your Onshape \`Print_Prep\` Part Studio tab.
 `;
 
   return [
+    { path: 'orca_bridge/pyproject.toml', language: 'toml', summary: 'uv project manifest with FastAPI/httpx dependencies & pytest dev group', content: pyprojectToml },
+    { path: 'orca_bridge/.python-version', language: 'text', summary: 'Pinned Python version (3.11) for uv', content: pythonVersion },
     { path: 'orca_bridge/app.py', language: 'python', summary: 'FastAPI daemon with CORS, PNA headers, persistent job manifest & viewer routes', content: appPy },
     { path: 'orca_bridge/onshape_client.py', language: 'python', summary: 'Microversion locking, FeatureScript attribute readback & binary STL export', content: onshapeClientPy },
     { path: 'orca_bridge/threemf_compiler.py', language: 'python', summary: 'Pure-Python binary STL parser & multi-part Orca .3mf OPC compiler', content: threemfCompilerPy },
@@ -1896,9 +1918,8 @@ Zero-friction bridge from an Onshape \`Print_Prep\` Part Studio to headless Orca
     { path: 'orca_bridge/static/viewer.html', language: 'html', summary: 'Zero-build local 3D G-code viewer with DRC warnings served by FastAPI', content: viewerHtml },
     { path: 'orca_bridge/bookmarklet.js', language: 'text', summary: 'One-click browser bookmarklet for cad.onshape.com', content: bookmarkletJs },
     { path: 'orca_bridge/test_bridge.py', language: 'python', summary: 'Zero-dependency unittest/pytest suite for STL, .3mf, BTFS & DRC', content: testBridgePy },
-    { path: 'orca_bridge/requirements.txt', language: 'text', summary: 'Lightweight Python daemon dependencies (no native mesh extensions)', content: requirementsTxt },
     { path: 'orca_bridge/.env.example', language: 'env', summary: 'Onshape Personal API key template', content: envExample },
-    { path: 'orca_bridge/README.md', language: 'markdown', summary: 'Milestone 1–5 setup and local test checklist', content: readmeMd },
+    { path: 'orca_bridge/README.md', language: 'markdown', summary: 'Milestone 1–5 setup and uv quick-start checklist', content: readmeMd },
   ];
 }
 
