@@ -2087,7 +2087,7 @@ function trimSupportAgainstObstructions(
         }
         overlappingObs = append(overlappingObs, {
             "body" : obsB,
-            "box" : bBox
+            "bounds" : bBox
         });
     }
 
@@ -2131,7 +2131,7 @@ function trimSupportAgainstObstructions(
                 return;
             }
             var curSBox = evBox3d(context, { "topology" : supportQ, "tight" : true, "cSys" : bedCS });
-            var bBox = overlappingObs[oIdx].box;
+            var bBox = overlappingObs[oIdx].bounds;
             if (bBox.maxCorner[2] <= curSBox.minCorner[2] + 1e-4 * millimeter ||
                 bBox.minCorner[2] >= curSBox.maxCorner[2] - 1e-4 * millimeter)
             {
@@ -2261,7 +2261,7 @@ function trimSupportAgainstObstructions(
                 return;
             }
             var curSBox = evBox3d(context, { "topology" : supportQ, "tight" : true, "cSys" : bedCS });
-            var bBox = overlappingObs[oIdx].box;
+            var bBox = overlappingObs[oIdx].bounds;
             if (bBox.maxCorner[2] + obsBottomGap <= curSBox.minCorner[2] + 1e-4 * millimeter)
             {
                 continue;
