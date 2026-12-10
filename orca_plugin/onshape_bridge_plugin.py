@@ -98,18 +98,85 @@ def _extract_3mf_summary(compiled_3mf: Path) -> dict[str, Any]:
     return {"object_overrides": obj_meta, "objects": objects_meta, "parts": parts_meta}
 
 
+def _detect_orca_executable() -> Path | None:
+    """Locate the running OrcaSlicer executable so .3mf files open in Orca instead of OS default apps."""
+    import shutil
+
+    candidates: list[Path] = []
+
+    if sys.platform.startswith("win"):
+        # Inside OrcaSlicer's embedded CPython, GetModuleFileNameW(None) returns the exact
+        # host process path (e.g. C:\Program Files\OrcaSlicer\orca-slicer.exe).
+        try:
+            import ctypes
+
+            buf = ctypes.create_unicode_buffer(4096)
+            length = ctypes.windll.kernel32.GetModuleFileNameW(None, buf, len(buf))
+            if length > 0:
+                host_exe = Path(buf.value)
+                if "orca" in host_exe.name.lower() and host_exe.is_file():
+                    return host_exe
+        except Exception:
+            pass
+
+        if sys.executable:
+            exe_p = Path(sys.executable)
+            if "orca" in exe_p.name.lower() and exe_p.is_file():
+                return exe_p
+
+        for env_var, rel in (
+            ("ProgramFiles", Path("OrcaSlicer") / "orca-slicer.exe"),
+            ("ProgramFiles(x86)", Path("OrcaSlicer") / "orca-slicer.exe"),
+            ("LOCALAPPDATA", Path("Programs") / "OrcaSlicer" / "orca-slicer.exe"),
+        ):
+            base = os.environ.get(env_var)
+            if base:
+                candidates.append(Path(base) / rel)
+
+        which_orca = shutil.which("orca-slicer") or shutil.which("orca-slicer.exe")
+        if which_orca:
+            candidates.append(Path(which_orca))
+    elif sys.platform == "darwin":
+        candidates.append(Path("/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"))
+    else:
+        try:
+            self_exe = Path("/proc/self/exe").resolve()
+            if "orca" in self_exe.name.lower() and self_exe.is_file():
+                return self_exe
+        except Exception:
+            pass
+        which_orca = shutil.which("orca-slicer")
+        if which_orca:
+            candidates.append(Path(which_orca))
+
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return cand.resolve()
+        except OSError:
+            continue
+    return None
+
+
 def _open_3mf_in_orca(target_3mf: Path) -> tuple[bool, str]:
-    """Hand compiled.3mf to OrcaSlicer.
+    """Hand compiled.3mf directly to OrcaSlicer (never Windows 3D Builder).
 
     Checks for any native plater import hook first (future-proof if OrcaSlicer
-    exposes mutating plate import on orca.host.plater()), then falls back to the
-    OS file-association / single-instance launcher.
+    exposes mutating plate import on orca.host.plater()), then launches the
+    running OrcaSlicer binary directly with the .3mf file.
     """
     try:
         plater_fn = getattr(getattr(orca, "host", None), "plater", None)
         plater = plater_fn() if callable(plater_fn) else None
         if plater is not None:
-            for method_name in ("load_files", "import_3mf", "load_project", "add_model"):
+            for method_name in (
+                "load_files",
+                "import_3mf",
+                "load_project",
+                "add_model",
+                "import_model",
+                "open_file",
+            ):
                 fn = getattr(plater, method_name, None)
                 if callable(fn):
                     try:
@@ -123,10 +190,21 @@ def _open_3mf_in_orca(target_3mf: Path) -> tuple[bool, str]:
     try:
         if sys.platform == "darwin":
             subprocess.Popen(["open", "-a", "OrcaSlicer", str(target_3mf)])
-            return True, "Opened in OrcaSlicer via macOS open -a OrcaSlicer"
+            return True, "Opened in OrcaSlicer"
+
+        orca_exe = _detect_orca_executable()
+        if orca_exe is not None:
+            subprocess.Popen([str(orca_exe), str(target_3mf)])
+            return (
+                True,
+                f"Sent to {orca_exe.name} (enable Preferences → 'Allow only one OrcaSlicer instance' to load into this window)",
+            )
+
         if sys.platform.startswith("win"):
-            os.startfile(str(target_3mf))  # type: ignore[attr-defined]
-            return True, "Opened via Windows file association"
+            return (
+                False,
+                "Could not locate orca-slicer.exe automatically — click 'Reveal File' and drag the .3mf onto the Prepare tab.",
+            )
         subprocess.Popen(["xdg-open", str(target_3mf)])
         return True, "Opened via xdg-open"
     except Exception as exc:
@@ -824,12 +902,16 @@ class OnshapeBridgePlugin(orca.base):
 
     def register_capabilities(self) -> None:
         if hasattr(orca, "request_permissions"):
+            proc_cmds: list[str] = []
+            orca_exe = _detect_orca_executable()
+            if orca_exe is not None:
+                proc_cmds.append(str(orca_exe))
             if sys.platform == "darwin":
-                proc_cmds = ["open"]
+                proc_cmds.append("open")
             elif sys.platform.startswith("win"):
-                proc_cmds = ["explorer"]
+                proc_cmds.append("explorer")
             else:
-                proc_cmds = ["xdg-open"]
+                proc_cmds.append("xdg-open")
             orca.request_permissions(
                 network_http=[DEFAULT_BASE_URL],
                 process=proc_cmds,

@@ -301,6 +301,35 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                     page.on_message({"type": "remove_studio", "id": studio_id})
                     self.assertEqual(page.sent_messages[-1]["snapshot"]["studios"], [])
 
+    def test_open_3mf_launches_orca_exe_directly_when_plater_is_readonly(self) -> None:
+        if str(PLUGIN_DIR) not in sys.path:
+            sys.path.insert(0, str(PLUGIN_DIR))
+        from build_plugin import build_single_file_plugin
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundle_path = tmp_dir / "onshape_bridge.py"
+            build_single_file_plugin(bundle_path)
+            fake_orca, _ = _make_fake_orca_module(tmp_dir / "storage")
+            # Simulate live OrcaSlicer 2.5 read-only plater (no load_files method)
+            fake_orca.host.plater = lambda: object()
+
+            with patch.dict(sys.modules, {"orca": fake_orca, "orca.pages": fake_orca.pages}):
+                mod = _load_module_from_file("bundled_readonly_plater_test", bundle_path)
+                fake_exe = tmp_dir / "orca-slicer.exe"
+                fake_exe.write_bytes(b"MZ")
+                target_3mf = tmp_dir / "compiled.3mf"
+                target_3mf.write_bytes(b"PK")
+
+                with patch.object(mod, "_detect_orca_executable", return_value=fake_exe), patch.object(
+                    mod.subprocess, "Popen"
+                ) as mock_popen, patch.object(mod.sys, "platform", "win32"):
+                    ok, note = mod._open_3mf_in_orca(target_3mf)
+
+                self.assertTrue(ok)
+                self.assertIn("orca-slicer.exe", note)
+                mock_popen.assert_called_once_with([str(fake_exe), str(target_3mf)])
+
 
 if __name__ == "__main__":
     unittest.main()
