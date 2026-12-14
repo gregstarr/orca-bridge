@@ -9,9 +9,9 @@ Zero-friction bridge from an Onshape `Print_Prep` Part Studio to headless Orca S
 - `onshape_client.py` — Milestone 3 microversion-locked Onshape REST client (`m/{mid}` + inline `transientId` readback).
 - `threemf_compiler.py` — Milestone 3 pure-Python binary STL reader + multi-part Orca `.3mf` OPC compiler (no `trimesh`/`numpy` install required).
 - `orca_runner.py` — Milestone 4 headless `orca-slicer` CLI wrapper, `plate_1.gcode` / `slice_info.config` extractor, G-code DRC check, and GUI launcher.
-- `send_to_orca.py` — Compile an Onshape Part Studio straight to an Orca `.3mf` and open it in OrcaSlicer without headless slicing (usable standalone via CLI or via `/send` & `/api/send-to-orca`).
-- `app.py` + `static/viewer.html` — Milestones 4 & 5 local FastAPI daemon (`127.0.0.1:8765`) with CORS + Chrome Private Network Access headers and local 3D previewer.
-- `bookmarklet.js` — One-click browser bookmarklets for `cad.onshape.com` (**Send to Orca (No Slice)** and **Slice in OrcaBridge**).
+- `send_to_orca.py` — Compile an Onshape Part Studio straight to an Orca `.3mf` without headless slicing (usable standalone via CLI or via `/export` & `/api/send-to-orca`).
+- `app.py` + `static/slice.html` + `static/viewer.html` — Milestones 4 & 5 local FastAPI daemon (`127.0.0.1:8765`) with CORS + Chrome Private Network Access headers, unified `.3mf` export page, and local 3D G-code previewer.
+- `bookmarklet.js` — Single unified browser bookmarklet (**OrcaBridge**) for `cad.onshape.com`.
 - `test_bridge.py` — Automated offline verification test suite (`python3 -m unittest` or `pytest`).
 
 ## Quick Start (Managed with `uv`)
@@ -42,16 +42,18 @@ Zero-friction bridge from an Onshape `Print_Prep` Part Studio to headless Orca S
    # Update Orca binary & profile JSON paths in config.yaml
    ```
 
-5. **Send straight to OrcaSlicer (No Slicing):**
-   - **One-click bookmarklet (with daemon running via `uv run app.py`):** Install the **Send to Orca** bookmarklet from `bookmarklet.js` and click it from your Onshape Part Studio tab (opens `/send` → compiles `.3mf` → launches OrcaSlicer directly without slicing).
-   - **Standalone CLI (no daemon needed):**
-     ```bash
-     uv run send_to_orca.py "https://cad.onshape.com/documents/<did>/w/<wid>/e/<eid>"
-     # Add --no-open --out ~/Downloads/part.3mf to save without launching Orca
-     ```
-
-6. **Or run headless slice + 3D G-code viewer:**
+5. **Run the local daemon & install the unified bookmarklet:**
    ```bash
    uv run app.py
    ```
-   Confirm `http://127.0.0.1:8765/api/health`, install the **Slice in OrcaBridge** bookmarklet from `bookmarklet.js`, and click it from your Onshape `Print_Prep` Part Studio tab.
+   Confirm `http://127.0.0.1:8765/api/health`, then install the single **OrcaBridge** bookmarklet from `bookmarklet.js`. Clicking it from an Onshape Part Studio tab opens `/export`, compiles the `.3mf` without auto-launching OrcaSlicer, and gives you buttons to:
+   - **Open in Orca** — launches OrcaSlicer with the compiled `.3mf`
+   - **Download .3mf** — downloads the compiled `.3mf`
+   - **Slice** — slices the compiled `.3mf` headlessly and opens the 3D G-code viewer
+   - **Reload Latest Microversion** — re-locks the newest Onshape microversion and recompiles the `.3mf`
+
+6. **Optional standalone CLI (no daemon needed):**
+   ```bash
+   uv run send_to_orca.py "https://cad.onshape.com/documents/<did>/w/<wid>/e/<eid>"
+   # Add --no-open --out ~/Downloads/part.3mf to save without launching Orca
+   ```

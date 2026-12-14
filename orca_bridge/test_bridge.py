@@ -1102,6 +1102,73 @@ class TestOrcaBridgeMVP(unittest.TestCase):
         obj3_meta = {m.attrib["key"]: m.attrib["value"] for m in obj3.findall("metadata")}
         self.assertEqual(obj3_meta["enable_support"], "0")
 
+    def test_unified_bookmarklet_and_non_auto_open_export_flow(self) -> None:
+        import ast
+
+        bridge_dir = Path(__file__).resolve().parent
+
+        # 1. Exactly one unified javascript: bookmarklet pointing to /export
+        bookmarklet_lines = [
+            line.strip()
+            for line in (bridge_dir / "bookmarklet.js").read_text(encoding="utf-8").splitlines()
+            if line.strip().startswith("javascript:")
+        ]
+        self.assertEqual(len(bookmarklet_lines), 1)
+        bm = bookmarklet_lines[0]
+        self.assertIn("http://127.0.0.1:8765/export?", bm)
+        self.assertIn("[wvm]", bm)
+
+        # 2. app.py parses cleanly, defaults SendToOrcaRequest.open_gui to False, and exposes expected routes
+        app_src = (bridge_dir / "app.py").read_text(encoding="utf-8")
+        tree = ast.parse(app_src)
+        send_req_cls = next(
+            node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "SendToOrcaRequest"
+        )
+        open_gui_assign = next(
+            stmt
+            for stmt in send_req_cls.body
+            if isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.target.id == "open_gui"
+        )
+        self.assertIsInstance(open_gui_assign.value, ast.Constant)
+        self.assertIs(open_gui_assign.value.value, False)
+
+        route_paths: set[str] = set()
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                for dec in node.decorator_list:
+                    if isinstance(dec, ast.Call) and dec.args and isinstance(dec.args[0], ast.Constant):
+                        route_paths.add(str(dec.args[0].value))
+        for expected in (
+            "/export",
+            "/send",
+            "/slice",
+            "/api/compile",
+            "/api/send-to-orca",
+            "/api/slice-job/{job_id}",
+            "/api/reload/{job_id}",
+            "/api/open-orca/{job_id}",
+            "/api/job/{job_id}/3mf",
+        ):
+            self.assertIn(expected, route_paths)
+
+        # 3. slice.html compiles with open_gui: false and provides all four user actions
+        slice_html = (bridge_dir / "static" / "slice.html").read_text(encoding="utf-8")
+        self.assertIn("open_gui: false", slice_html)
+        self.assertNotIn("open_gui: true", slice_html)
+        for token in (
+            "Open in Orca",
+            "Download .3mf",
+            "Slice",
+            "Reload Latest Microversion",
+            "/api/open-orca/",
+            "/api/slice-job/",
+            "/api/job/",
+        ):
+            self.assertIn(token, slice_html)
+
 
 if __name__ == "__main__":
     unittest.main()
+

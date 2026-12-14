@@ -99,7 +99,7 @@
       border-radius: 6px;
     }
     .actions { display: flex; flex-direction: column; gap: 8px; }
-    button {
+    button, a.action-btn {
       padding: 9px 14px;
       border-radius: 8px;
       border: 1px solid #334155;
@@ -108,9 +108,12 @@
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
+      text-decoration: none;
+      text-align: center;
+      display: block;
     }
     button.primary { background: #ea580c; border-color: #ea580c; }
-    button:hover { opacity: 0.92; }
+    button:hover, a.action-btn:hover { opacity: 0.92; }
     button:disabled { opacity: 0.55; cursor: default; }
     .legend {
       display: flex;
@@ -228,6 +231,7 @@
 
     <div class="actions">
       <button id="btn-open-orca" class="primary" type="button">Open in Orca Slicer</button>
+      <a id="btn-download-3mf" class="action-btn" href="#" download>Download .3mf</a>
       <button id="btn-reslice" type="button">Re-Slice Latest Microversion</button>
     </div>
 
@@ -749,6 +753,7 @@
       const job = await jobRes.json();
       const gcode = await gcodeRes.text();
 
+      document.getElementById('btn-download-3mf').href = '/api/job/' + encodeURIComponent(job.job_id) + '/3mf';
       document.getElementById('job-meta').textContent =
         'Job ' + job.job_id + ' · mid ' + job.microversion_id.slice(0, 10);
       document.getElementById('stat-time').textContent = job.stats.estimated_time_label;

@@ -118,7 +118,7 @@ class SliceRequest(BaseModel):
 
 
 class SendToOrcaRequest(SliceRequest):
-    open_gui: bool = True
+    open_gui: bool = False
 
 
 @app.get("/api/health")
@@ -133,9 +133,55 @@ def health() -> dict[str, Any]:
     }
 
 
+def _slice_existing_job(job: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Run headless Orca Slicer on an already-compiled job's .3mf without re-exporting from Onshape."""
+    compiled_3mf = Path(job["compiled_3mf"])
+    if not compiled_3mf.exists():
+        raise HTTPException(status_code=404, detail="Compiled .3mf artifact missing; reload microversion first")
+
+    job_dir = Path(job["job_dir"])
+    job_dir.mkdir(parents=True, exist_ok=True)
+    cache_root = expand_path(cfg["cache"]["root_dir"])
+
+    try:
+        slice_res = run_headless_slice(
+            orca_binary=cfg["orca"]["binary"],
+            printer_json=cfg["orca"]["printer_json"],
+            process_json=cfg["orca"]["process_json"],
+            filament_json=cfg["orca"]["filament_json"],
+            compiled_3mf=compiled_3mf,
+            output_dir=job_dir,
+            arrange=int(cfg["orca"].get("arrange", 0)),
+            datadir=cfg["orca"].get("datadir"),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    updated_job: dict[str, Any] = {
+        **job,
+        "mode": "slice",
+        "sliced_3mf": str(slice_res.sliced_3mf_path),
+        "gcode_path": str(slice_res.gcode_path),
+        "build_plate": cfg.get("build_plate", job.get("build_plate", {"width_mm": 250, "depth_mm": 250})),
+        "stats": slice_res.stats,
+        "drc": slice_res.drc,
+    }
+    (job_dir / "job_manifest.json").write_text(
+        json.dumps(updated_job, indent=2), encoding="utf-8"
+    )
+    _persist_job(cache_root, updated_job)
+    return {
+        "job_id": updated_job["job_id"],
+        "microversion_id": updated_job["microversion_id"],
+        "stats": slice_res.stats,
+        "drc": slice_res.drc,
+    }
+
+
+@app.post("/api/compile")
 @app.post("/api/send-to-orca")
 def send_to_orca(req: SendToOrcaRequest) -> dict[str, Any]:
-    """Compile the Onshape Part Studio into a multi-part Orca .3mf and open it in OrcaSlicer without slicing."""
+    """Compile the Onshape Part Studio into a multi-part Orca .3mf (without opening Orca unless open_gui=True)."""
     load_dotenv(ENV_PATH, override=True)
     cfg = load_config()
     cache_root = expand_path(cfg["cache"]["root_dir"])
@@ -267,6 +313,22 @@ def trigger_slice(req: SliceRequest) -> dict[str, Any]:
     }
 
 
+@app.post("/api/slice-job/{job_id}")
+def slice_existing_job(job_id: str) -> dict[str, Any]:
+    """Slice an already-compiled .3mf job in Orca without re-exporting STLs from Onshape."""
+    load_dotenv(ENV_PATH, override=True)
+    cfg = load_config()
+    job = _get_job_or_404(job_id)
+    return _slice_existing_job(job, cfg)
+
+
+@app.post("/api/reload/{job_id}")
+def reload_latest_microversion(job_id: str) -> dict[str, Any]:
+    """Re-lock the latest microversion for an existing job's Onshape Part Studio and compile a fresh .3mf."""
+    job = _get_job_or_404(job_id)
+    return send_to_orca(SendToOrcaRequest(**job["source"], open_gui=False))
+
+
 @app.get("/api/job/{job_id}")
 def get_job(job_id: str) -> dict[str, Any]:
     return _get_job_or_404(job_id)
@@ -301,7 +363,10 @@ def get_job_gcode(job_id: str) -> PlainTextResponse:
 def open_orca(job_id: str) -> dict[str, str]:
     job = _get_job_or_404(job_id)
     cfg = load_config()
-    open_in_orca_gui(cfg["orca"]["binary"], Path(job["compiled_3mf"]))
+    try:
+        open_in_orca_gui(cfg["orca"]["binary"], Path(job["compiled_3mf"]))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     return {"status": "launched", "file": job["compiled_3mf"]}
 
 
@@ -311,6 +376,7 @@ def reslice_latest(job_id: str) -> dict[str, Any]:
     return trigger_slice(SliceRequest(**job["source"]))
 
 
+@app.get("/export", response_class=HTMLResponse)
 @app.get("/send", response_class=HTMLResponse)
 @app.get("/slice", response_class=HTMLResponse)
 def slice_launcher_page() -> FileResponse:

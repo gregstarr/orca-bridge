@@ -3,147 +3,366 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OrcaBridge — Slicing Onshape Part Studio</title>
+  <title>OrcaBridge — Onshape 3MF Export</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
+    rel="stylesheet"
+  />
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --canvas: #0f172a;
+      --surface: #0b1120;
+      --surface-subtle: #111827;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #ea580c;
+      --accent-hover: #c2410c;
+      --ok: #4ade80;
+      --ok-bg: rgba(34, 197, 94, 0.14);
+      --ok-border: rgba(34, 197, 94, 0.4);
+      --err: #fecaca;
+      --err-bg: rgba(220, 38, 38, 0.14);
+      --err-border: rgba(220, 38, 38, 0.45);
+    }
+
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
+      font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--canvas);
+      color: var(--text);
       min-height: 100vh;
       display: grid;
       place-items: center;
-      padding: 24px;
+      padding: 24px 16px;
+      letter-spacing: 0.005em;
     }
+
     .card {
       width: 100%;
-      max-width: 560px;
-      background: #0b1120;
-      border: 1px solid #1e293b;
+      max-width: 740px;
+      background: var(--surface);
+      border: 1px solid var(--border);
       border-radius: 12px;
       padding: 28px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 20px;
     }
-    .header { display: flex; align-items: center; gap: 14px; }
-    .spinner {
+
+    .header {
+      display: flex;
+      align-items: flex-start;
+      gap: 14px;
+    }
+
+    .header-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .status-icon {
       width: 24px;
       height: 24px;
-      border: 3px solid #334155;
+      margin-top: 2px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .spinner {
+      width: 22px;
+      height: 22px;
+      border: 2.5px solid var(--border-strong);
       border-top-color: #f97316;
       border-radius: 50%;
-      animation: spin 0.8s linear infinite;
-      flex-shrink: 0;
+      animation: spin 0.75s linear infinite;
     }
-    .spinner.hidden { display: none; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.01em; }
-    .sub { font-size: 13px; color: #94a3b8; line-height: 1.5; }
-    .meta {
-      font-family: ui-monospace, SFMono-Regular, monospace;
-      font-size: 12px;
-      color: #cbd5e1;
-      background: #111827;
-      border: 1px solid #1e293b;
-      border-radius: 8px;
-      padding: 10px 12px;
-      word-break: break-all;
-    }
+
     .badge-ok {
       width: 24px;
       height: 24px;
       border-radius: 50%;
-      background: rgba(34, 197, 94, 0.16);
-      border: 1px solid rgba(34, 197, 94, 0.5);
-      color: #4ade80;
-      display: none;
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-border);
+      color: var(--ok);
+      display: flex;
       align-items: center;
       justify-content: center;
-      font-size: 14px;
-      font-weight: 700;
-      flex-shrink: 0;
     }
-    .badge-ok.visible { display: flex; }
-    .parts-list {
-      display: none;
-      list-style: none;
-      border: 1px solid #1e293b;
-      border-radius: 8px;
-      overflow: hidden;
-      font-size: 12px;
-    }
-    .parts-list.visible { display: block; }
-    .parts-list li {
+
+    .badge-err {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      color: #f87171;
       display: flex;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 8px 12px;
-      background: #111827;
-      border-top: 1px solid #1e293b;
-    }
-    .parts-list li:first-child { border-top: none; }
-    .part-role { font-family: ui-monospace, SFMono-Regular, monospace; color: #94a3b8; }
-    .error-box {
-      display: none;
-      background: rgba(220, 38, 38, 0.14);
-      border: 1px solid rgba(220, 38, 38, 0.45);
-      border-radius: 8px;
-      padding: 12px;
-      font-family: ui-monospace, SFMono-Regular, monospace;
-      font-size: 12px;
-      color: #fecaca;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .error-box.visible { display: block; }
-    .actions { display: none; flex-wrap: wrap; gap: 10px; }
-    .actions.visible { display: flex; }
-    button, a.btn {
-      padding: 10px 16px;
-      border-radius: 8px;
-      border: 1px solid #ea580c;
-      background: #ea580c;
-      color: #f8fafc;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
       font-size: 13px;
-      font-weight: 500;
+    }
+
+    .hidden { display: none !important; }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    h1 {
+      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      color: var(--text);
+    }
+
+    .summary-line {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .summary-line .mono {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: #e2e8f0;
+    }
+
+    .feedback {
+      font-size: 13px;
+      color: #86efac;
+      line-height: 1.45;
+    }
+
+    .feedback.neutral {
+      color: var(--text-muted);
+    }
+
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding-top: 2px;
+    }
+
+    button, a.btn {
+      min-height: 40px;
+      padding: 9px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: #1e293b;
+      color: #f1f5f9;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      flex-shrink: 0;
       cursor: pointer;
       text-decoration: none;
       display: inline-flex;
       align-items: center;
+      justify-content: center;
+      gap: 8px;
+      transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
     }
-    button.secondary, a.btn.secondary {
-      background: #1e293b;
-      border-color: #334155;
-      color: #e2e8f0;
+
+    button.primary, a.btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
     }
-    button:hover, a.btn:hover { opacity: 0.92; }
+
+    button.primary:hover:not(:disabled), a.btn.primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    button:hover:not(:disabled):not(.primary), a.btn:hover:not(.primary) {
+      background: #273549;
+      border-color: #475569;
+    }
+
+    button:focus-visible, a.btn:focus-visible {
+      outline: 2px solid #fb923c;
+      outline-offset: 2px;
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    .btn-icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+    }
+
+    .meta-strip {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      line-height: 1.5;
+      word-break: break-all;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .section-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
+    .parts-table {
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      font-size: 13px;
+      background: var(--surface-subtle);
+    }
+
+    .parts-table th,
+    .parts-table td {
+      text-align: left;
+      padding: 9px 12px;
+      border-top: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    .parts-table thead th {
+      border-top: none;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      background: #0d1526;
+    }
+
+    .part-name {
+      font-weight: 500;
+      color: var(--text);
+    }
+
+    .part-role {
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      word-break: break-word;
+    }
+
+    .error-box {
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--err);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    @media (max-width: 520px) {
+      .card {
+        padding: 20px;
+        gap: 16px;
+      }
+      .actions {
+        flex-direction: column;
+      }
+      button, a.btn {
+        width: 100%;
+        min-height: 44px;
+      }
+      .parts-table thead {
+        display: none;
+      }
+      .parts-table tr {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 10px 12px;
+        border-top: 1px solid var(--border);
+      }
+      .parts-table tr:first-child {
+        border-top: none;
+      }
+      .parts-table td {
+        border-top: none;
+        padding: 0;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .spinner { animation: none; }
+      button, a.btn { transition: none; }
+    }
   </style>
 </head>
 <body>
-  <main class="card">
+  <main class="card" id="app-card" data-state="loading">
     <div class="header">
-      <div id="spinner" class="spinner"></div>
-      <div id="badge-ok" class="badge-ok">✓</div>
-      <h1 id="title">Processing Onshape Part Studio...</h1>
+      <div class="status-icon" aria-hidden="true">
+        <div id="spinner" class="spinner"></div>
+        <div id="badge-ok" class="badge-ok hidden">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="20 6 9 17 4 12"></polyline>
+          </svg>
+        </div>
+        <div id="badge-err" class="badge-err hidden">!</div>
+      </div>
+      <div class="header-copy">
+        <h1 id="title">Exporting Onshape Part Studio...</h1>
+        <p id="status" class="summary-line" role="status" aria-live="polite">
+          Locking latest microversion, reading Orca Part Config attributes, and compiling .3mf...
+        </p>
+        <p id="feedback" class="feedback hidden" aria-live="polite"></p>
+      </div>
     </div>
-    <p id="status" class="sub">
-      Locking microversion, reading Orca Part Config attributes, exporting STLs, and compiling .3mf...
-    </p>
-    <div id="meta" class="meta"></div>
-    <ul id="parts-list" class="parts-list"></ul>
-    <div id="error-box" class="error-box"></div>
-    <div id="actions" class="actions">
-      <button id="btn-retry" type="button">Retry</button>
-    </div>
+
+    <div id="actions" class="actions hidden"></div>
+
+    <div id="error-box" class="error-box hidden" role="alert"></div>
+
+    <div id="meta" class="meta-strip"></div>
+
+    <section id="parts-section" class="hidden" aria-label="Exported parts">
+      <div id="parts-heading" class="section-label">Exported parts and overrides</div>
+      <table class="parts-table">
+        <thead>
+          <tr>
+            <th>Part</th>
+            <th>Subtype / Overrides</th>
+          </tr>
+        </thead>
+        <tbody id="parts-body"></tbody>
+      </table>
+    </section>
   </main>
 
   <script>
     const params = new URLSearchParams(location.search);
-    const isSendOnly =
-      location.pathname.startsWith('/send') ||
-      params.get('mode') === 'send' ||
-      params.get('slice') === '0';
+    const autoSlice = params.get('auto_slice') === '1';
 
     const payload = {
       did: params.get('did') || '',
@@ -153,171 +372,370 @@
       configuration: params.get('configuration') || '',
     };
 
+    const cardEl = document.getElementById('app-card');
     const spinner = document.getElementById('spinner');
     const badgeOk = document.getElementById('badge-ok');
-    const title = document.getElementById('title');
+    const badgeErr = document.getElementById('badge-err');
+    const titleEl = document.getElementById('title');
     const statusEl = document.getElementById('status');
+    const feedbackEl = document.getElementById('feedback');
     const metaEl = document.getElementById('meta');
-    const partsListEl = document.getElementById('parts-list');
+    const partsSectionEl = document.getElementById('parts-section');
+    const partsBodyEl = document.getElementById('parts-body');
     const errorBox = document.getElementById('error-box');
     const actionsEl = document.getElementById('actions');
 
-    document.title = isSendOnly
-      ? 'OrcaBridge — Sending .3mf to OrcaSlicer'
-      : 'OrcaBridge — Slicing Onshape Part Studio';
+    let currentJob = null;
+    let isBusy = false;
 
-    metaEl.textContent =
-      'doc ' + (payload.did || '?') +
-      ' / ' + payload.wvm + '/' + (payload.wvmid || '?') +
-      ' / e/' + (payload.eid || '?');
+    const ICONS = {
+      open: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
+      download: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
+      slice: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+      reload: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+    };
 
-    function renderActions(buttons) {
-      actionsEl.innerHTML = '';
-      for (const spec of buttons) {
+    function formatStudioMeta() {
+      const cfgSuffix = payload.configuration ? ' · cfg ' + payload.configuration : '';
+      return (
+        'doc ' + (payload.did || '?') +
+        ' / ' + payload.wvm + '/' + (payload.wvmid || '?') +
+        ' / e/' + (payload.eid || '?') +
+        cfgSuffix
+      );
+    }
+
+    function setVisualState(state) {
+      cardEl.dataset.state = state;
+      spinner.classList.toggle('hidden', state !== 'loading');
+      badgeOk.classList.toggle('hidden', state !== 'ready');
+      badgeErr.classList.toggle('hidden', state !== 'error');
+    }
+
+    function setFeedback(text, isNeutral = false) {
+      if (!text) {
+        feedbackEl.textContent = '';
+        feedbackEl.classList.add('hidden');
+        return;
+      }
+      feedbackEl.textContent = text;
+      feedbackEl.classList.toggle('neutral', isNeutral);
+      feedbackEl.classList.remove('hidden');
+    }
+
+    function showError(message) {
+      if (!message) {
+        errorBox.textContent = '';
+        errorBox.classList.add('hidden');
+        return;
+      }
+      errorBox.textContent = message;
+      errorBox.classList.remove('hidden');
+    }
+
+    function renderSummaryLine(data) {
+      const count = (data.compile_meta && data.compile_meta.part_count) || (data.parts ? data.parts.length : 0);
+      const asmCount = (data.compile_meta && data.compile_meta.assembly_count) || 1;
+      const mid = data.microversion_id ? data.microversion_id.slice(0, 12) : 'unknown';
+
+      statusEl.replaceChildren();
+      const parts = [
+        asmCount + ' ' + (asmCount === 1 ? 'assembly' : 'assemblies'),
+        count + ' ' + (count === 1 ? 'part' : 'parts'),
+      ];
+      statusEl.appendChild(document.createTextNode(parts.join(' · ') + ' · microversion '));
+      const mono = document.createElement('span');
+      mono.className = 'mono';
+      mono.textContent = mid;
+      statusEl.appendChild(mono);
+    }
+
+    function renderPartsTable(data) {
+      const asmCount = (data.compile_meta && data.compile_meta.assembly_count) || 1;
+      const asmByPartName = new Map();
+      if (data.compile_meta && Array.isArray(data.compile_meta.assemblies)) {
+        for (const asm of data.compile_meta.assemblies) {
+          for (const pName of asm.parts || []) {
+            if (!asmByPartName.has(pName)) asmByPartName.set(pName, asm.name);
+          }
+        }
+      }
+
+      partsBodyEl.replaceChildren();
+      if (!Array.isArray(data.parts) || data.parts.length === 0) {
+        partsSectionEl.classList.add('hidden');
+        return;
+      }
+
+      for (const part of data.parts) {
+        const tr = document.createElement('tr');
+
+        const tdName = document.createElement('td');
+        tdName.className = 'part-name';
+        const asmLabel = asmByPartName.get(part.name);
+        tdName.textContent =
+          asmCount > 1 && asmLabel && asmLabel !== part.name
+            ? asmLabel + ' / ' + part.name
+            : String(part.name || '');
+
+        const tdRole = document.createElement('td');
+        tdRole.className = 'part-role';
+        const cfg = part.orca_config || {};
+        const subtype = cfg.subtype || 'normal_part';
+        const extras = Object.entries(cfg)
+          .filter(([k]) => k !== 'subtype' && k !== 'orca_support_role')
+          .map(([k, v]) => k + '=' + v);
+        tdRole.textContent = extras.length ? subtype + ' · ' + extras.join(', ') : subtype;
+
+        tr.append(tdName, tdRole);
+        partsBodyEl.appendChild(tr);
+      }
+
+      partsSectionEl.classList.remove('hidden');
+    }
+
+    function renderActionButtons(specs) {
+      actionsEl.replaceChildren();
+      for (const spec of specs) {
         if (spec.href) {
           const a = document.createElement('a');
-          a.className = 'btn' + (spec.secondary ? ' secondary' : '');
+          a.className = 'btn' + (spec.primary ? ' primary' : '');
           a.href = spec.href;
-          a.textContent = spec.label;
+          if (spec.download) a.setAttribute('download', '');
+          if (spec.id) a.id = spec.id;
+          a.innerHTML = (spec.icon || '') + '<span></span>';
+          a.querySelector('span').textContent = spec.label;
           actionsEl.appendChild(a);
         } else {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = spec.secondary ? 'secondary' : '';
-          b.textContent = spec.label;
+          b.className = spec.primary ? 'primary' : '';
+          if (spec.id) b.id = spec.id;
+          b.disabled = Boolean(spec.disabled);
+          b.innerHTML = (spec.icon || '') + '<span></span>';
+          b.querySelector('span').textContent = spec.label;
           b.addEventListener('click', spec.onClick);
           actionsEl.appendChild(b);
         }
       }
-      actionsEl.classList.add('visible');
+      actionsEl.classList.toggle('hidden', specs.length === 0);
     }
 
-    async function runJob(forceSlice = false) {
-      const sendMode = isSendOnly && !forceSlice;
-      if (!payload.did || !payload.wvmid || !payload.eid) {
-        spinner.classList.add('hidden');
-        title.textContent = 'Missing Onshape Part Studio parameters';
-        statusEl.textContent = 'Trigger this page using an OrcaBridge bookmarklet from an Onshape Part Studio tab.';
-        return;
-      }
+    function renderReadyActions(data) {
+      renderActionButtons([
+        {
+          id: 'btn-open-orca',
+          label: 'Open in Orca',
+          icon: ICONS.open,
+          primary: true,
+          onClick: () => handleOpenInOrca(data.job_id),
+        },
+        {
+          id: 'btn-download-3mf',
+          label: 'Download .3mf',
+          icon: ICONS.download,
+          href: '/api/job/' + encodeURIComponent(data.job_id) + '/3mf',
+          download: true,
+        },
+        {
+          id: 'btn-slice',
+          label: 'Slice',
+          icon: ICONS.slice,
+          onClick: () => handleSliceJob(data.job_id),
+        },
+        {
+          id: 'btn-reload-mv',
+          label: 'Reload Latest Microversion',
+          icon: ICONS.reload,
+          onClick: () => compileExport({ isReload: true }),
+        },
+      ]);
+    }
 
-      spinner.classList.remove('hidden');
-      badgeOk.classList.remove('visible');
-      partsListEl.classList.remove('visible');
-      errorBox.classList.remove('visible');
-      actionsEl.classList.remove('visible');
-      title.textContent = sendMode
-        ? 'Sending .3mf to OrcaSlicer...'
-        : 'Slicing Onshape Part Studio...';
+    async function parseJsonResponse(res) {
+      const text = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { detail: text || ('HTTP ' + res.status) };
+      }
+      if (!res.ok) {
+        throw new Error(data.detail || ('Request failed (HTTP ' + res.status + ')'));
+      }
+      return data;
+    }
+
+    async function handleOpenInOrca(jobId) {
+      if (isBusy) return;
+      const btn = document.getElementById('btn-open-orca');
+      if (btn) btn.disabled = true;
+      showError('');
+      setFeedback('Launching OrcaSlicer...', true);
+      try {
+        const res = await fetch('/api/open-orca/' + encodeURIComponent(jobId), {
+          method: 'POST',
+        });
+        await parseJsonResponse(res);
+        setFeedback('Opened .3mf in OrcaSlicer.');
+      } catch (err) {
+        setFeedback('');
+        showError(String(err && err.message ? err.message : err));
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    async function handleSliceJob(jobId) {
+      if (isBusy) return;
+      isBusy = true;
+      showError('');
+      setFeedback('');
+      setVisualState('loading');
+      actionsEl.classList.add('hidden');
+      document.title = 'OrcaBridge — Slicing in Orca';
+      titleEl.textContent = 'Slicing in Orca...';
 
       const started = Date.now();
+      statusEl.textContent = 'Running headless Orca Slicer on compiled .3mf... (0s)';
       const timer = setInterval(() => {
         const secs = Math.floor((Date.now() - started) / 1000);
-        statusEl.textContent = sendMode
-          ? 'Exporting STLs, compiling .3mf, and opening OrcaSlicer... (' + secs + 's)'
-          : 'Locking microversion, exporting STLs, compiling .3mf, and slicing in Orca... (' + secs + 's)';
+        statusEl.textContent = 'Running headless Orca Slicer on compiled .3mf... (' + secs + 's)';
       }, 1000);
 
       try {
-        const endpoint = sendMode ? '/api/send-to-orca' : '/api/slice';
-        const res = await fetch(endpoint, {
+        const res = await fetch('/api/slice-job/' + encodeURIComponent(jobId), {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(sendMode ? { ...payload, open_gui: true } : payload),
         });
-        const text = await res.text();
-        let data = {};
-        try {
-          data = JSON.parse(text);
-        } catch {
-          data = { detail: text || ('HTTP ' + res.status) };
-        }
-        if (!res.ok) {
-          throw new Error(data.detail || ('Request failed (HTTP ' + res.status + ')'));
-        }
-
-        if (!sendMode) {
-          location.replace('/viewer/' + data.job_id);
-          return;
-        }
-
-        spinner.classList.add('hidden');
-        badgeOk.classList.add('visible');
-        const count = (data.compile_meta && data.compile_meta.part_count) || (data.parts ? data.parts.length : 0);
-        const asmCount = (data.compile_meta && data.compile_meta.assembly_count) || 1;
-        title.textContent =
-          'Sent to OrcaSlicer (' +
-          asmCount + ' ' + (asmCount === 1 ? 'assembly' : 'assemblies') +
-          ', ' + count + ' part' + (count === 1 ? '' : 's') + ')';
-        statusEl.textContent = 'Compiled .3mf without slicing and handed it directly to OrcaSlicer.';
-        metaEl.textContent = data.compiled_3mf || metaEl.textContent;
-
-        const asmByPartName = new Map();
-        if (data.compile_meta && Array.isArray(data.compile_meta.assemblies)) {
-          for (const asm of data.compile_meta.assemblies) {
-            for (const pName of asm.parts || []) {
-              if (!asmByPartName.has(pName)) asmByPartName.set(pName, asm.name);
-            }
-          }
-        }
-
-        if (Array.isArray(data.parts) && data.parts.length > 0) {
-          partsListEl.innerHTML = '';
-          for (const part of data.parts) {
-            const li = document.createElement('li');
-            const nameSpan = document.createElement('span');
-            const asmLabel = asmByPartName.get(part.name);
-            nameSpan.textContent = asmCount > 1 && asmLabel && asmLabel !== part.name
-              ? asmLabel + ' / ' + part.name
-              : part.name;
-            const roleSpan = document.createElement('span');
-            roleSpan.className = 'part-role';
-            const cfg = part.orca_config || {};
-            const subtype = cfg.subtype || 'normal_part';
-            const extras = Object.entries(cfg)
-              .filter(([k]) => k !== 'subtype' && k !== 'orca_support_role')
-              .map(([k, v]) => k + '=' + v);
-            roleSpan.textContent = extras.length ? subtype + ' · ' + extras.join(', ') : subtype;
-            li.appendChild(nameSpan);
-            li.appendChild(roleSpan);
-            partsListEl.appendChild(li);
-          }
-          partsListEl.classList.add('visible');
-        }
-
-        renderActions([
-          {
-            label: 'Re-open in Orca',
-            onClick: async () => {
-              await fetch('/api/open-orca/' + data.job_id, { method: 'POST' });
-            },
-          },
-          {
-            label: 'Download .3mf',
-            href: '/api/job/' + data.job_id + '/3mf',
-            secondary: true,
-          },
-          {
-            label: 'Run Headless Slice',
-            secondary: true,
-            onClick: () => runJob(true),
-          },
-        ]);
+        const data = await parseJsonResponse(res);
+        location.assign('/viewer/' + encodeURIComponent(data.job_id || jobId));
       } catch (err) {
-        spinner.classList.add('hidden');
-        title.textContent = sendMode ? 'Send to Orca failed' : 'Slice failed';
-        statusEl.textContent = 'OrcaBridge returned an error while processing this Part Studio:';
-        errorBox.textContent = String(err && err.message ? err.message : err);
-        errorBox.classList.add('visible');
-        renderActions([
-          { label: sendMode ? 'Retry Send' : 'Retry Slice', onClick: () => runJob(forceSlice) },
-        ]);
+        setVisualState('error');
+        document.title = 'OrcaBridge — Slice Failed';
+        titleEl.textContent = 'Slice failed';
+        if (currentJob) {
+          renderSummaryLine(currentJob);
+          renderReadyActions(currentJob);
+        } else {
+          statusEl.textContent = 'OrcaBridge returned an error while slicing this Part Studio.';
+          renderActionButtons([
+            { label: 'Retry Export', primary: true, onClick: () => compileExport({ isReload: false }) },
+          ]);
+        }
+        showError(String(err && err.message ? err.message : err));
       } finally {
         clearInterval(timer);
+        isBusy = false;
       }
     }
 
-    runJob(false);
+    async function compileExport({ isReload = false } = {}) {
+      if (isBusy) return;
+      if (!payload.did || !payload.wvmid || !payload.eid) {
+        setVisualState('error');
+        document.title = 'OrcaBridge — Missing Parameters';
+        titleEl.textContent = 'Missing Onshape Part Studio parameters';
+        statusEl.textContent = 'Click the OrcaBridge bookmarklet from an active Onshape Part Studio tab to export a .3mf.';
+        metaEl.textContent = 'Expected query parameters: did, wvm, wvmid, eid';
+        actionsEl.classList.add('hidden');
+        partsSectionEl.classList.add('hidden');
+        return;
+      }
+
+      const previousMid = currentJob ? currentJob.microversion_id : null;
+      isBusy = true;
+      showError('');
+      setFeedback('');
+      setVisualState('loading');
+      actionsEl.classList.add('hidden');
+
+      if (!isReload) {
+        partsSectionEl.classList.add('hidden');
+      }
+
+      document.title = isReload
+        ? 'OrcaBridge — Reloading Latest Microversion'
+        : 'OrcaBridge — Exporting .3mf';
+      titleEl.textContent = isReload
+        ? 'Reloading latest microversion...'
+        : 'Exporting .3mf from Onshape...';
+      metaEl.textContent = formatStudioMeta();
+
+      const started = Date.now();
+      const baseStatus = isReload
+        ? 'Locking latest microversion, exporting STLs, and compiling .3mf...'
+        : 'Locking microversion, reading Orca Part Config attributes, and compiling .3mf...';
+      statusEl.textContent = baseStatus + ' (0s)';
+      const timer = setInterval(() => {
+        const secs = Math.floor((Date.now() - started) / 1000);
+        statusEl.textContent = baseStatus + ' (' + secs + 's)';
+      }, 1000);
+
+      try {
+        const res = await fetch('/api/send-to-orca', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, open_gui: false }),
+        });
+        const data = await parseJsonResponse(res);
+        currentJob = data;
+
+        if (autoSlice && !isReload) {
+          clearInterval(timer);
+          isBusy = false;
+          await handleSliceJob(data.job_id);
+          return;
+        }
+
+        setVisualState('ready');
+        document.title = 'OrcaBridge — 3MF Ready';
+        titleEl.textContent = '3MF Ready';
+        renderSummaryLine(data);
+        metaEl.textContent = data.compiled_3mf || formatStudioMeta();
+        renderPartsTable(data);
+        renderReadyActions(data);
+
+        if (isReload) {
+          if (payload.wvm === 'm') {
+            setFeedback('Recompiled pinned microversion ' + data.microversion_id.slice(0, 12) + '.', true);
+          } else if (previousMid && data.microversion_id && previousMid !== data.microversion_id) {
+            setFeedback(
+              'Updated to latest microversion (' +
+                previousMid.slice(0, 8) +
+                ' -> ' +
+                data.microversion_id.slice(0, 8) +
+                ').'
+            );
+          } else {
+            setFeedback('Already on the latest microversion (' + (data.microversion_id || '').slice(0, 8) + ').', true);
+          }
+        }
+      } catch (err) {
+        setVisualState('error');
+        document.title = 'OrcaBridge — Export Failed';
+        titleEl.textContent = isReload ? 'Reload failed' : '3MF export failed';
+        statusEl.textContent = 'OrcaBridge returned an error while compiling this Part Studio.';
+        showError(String(err && err.message ? err.message : err));
+        if (currentJob) {
+          renderReadyActions(currentJob);
+        } else {
+          renderActionButtons([
+            {
+              id: 'btn-retry',
+              label: isReload ? 'Retry Reload' : 'Retry Export',
+              primary: true,
+              onClick: () => compileExport({ isReload }),
+            },
+          ]);
+        }
+      } finally {
+        clearInterval(timer);
+        isBusy = false;
+      }
+    }
+
+    metaEl.textContent = formatStudioMeta();
+    compileExport({ isReload: false });
   </script>
 </body>
 </html>
