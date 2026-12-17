@@ -4320,7 +4320,7 @@ def _compute_plugin_cache_key(
     """Short deterministic hash isolating cache dirs by config, bed size, tolerances, and active presets."""
     presets_sig = json.dumps(project_presets, sort_keys=True) if project_presets else ""
     raw = (
-        f"v6|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v7|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}|{presets_sig}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
@@ -5118,6 +5118,51 @@ def _detect_host_orca_presets() -> dict[str, Any]:
                 val = _read_full(key)
                 if val is not None:
                     full_cfg[key] = val
+
+            # Overlay unflattened filament preset values (e.g. 6-variant extruder tables
+            # like nozzle_temperature, pressure_advance, filament_extruder_variant) so
+            # full_config_value()'s active-variant flattening doesn't clobber the other
+            # filament variants in OrcaSlicer 2.5+.
+            if len(fil_ids) <= 1:
+                fil_preset = None
+                for getter in (
+                    lambda: getattr(host, "current_filament_preset", lambda: None)(),
+                    lambda: getattr(getattr(bundle, "filaments", None), "get_edited_preset", lambda: None)(),
+                    lambda: getattr(getattr(bundle, "filaments", None), "get_selected_preset", lambda: None)(),
+                ):
+                    try:
+                        cand_preset = getter()
+                        if cand_preset is not None and callable(getattr(cand_preset, "config_value", None)):
+                            fil_preset = cand_preset
+                            break
+                    except Exception:
+                        continue
+                if fil_preset is not None:
+                    fil_keys_fn = getattr(fil_preset, "config_keys", None)
+                    try:
+                        fil_keys = fil_keys_fn() if callable(fil_keys_fn) else all_keys
+                    except Exception:
+                        fil_keys = all_keys
+                    if isinstance(fil_keys, (list, tuple)):
+                        for fkey in fil_keys:
+                            if not isinstance(fkey, str) or not fkey:
+                                continue
+                            if fkey in (
+                                "from",
+                                "name",
+                                "version",
+                                "inherits",
+                                "filament_settings_id",
+                                "different_settings_to_system",
+                            ):
+                                continue
+                            try:
+                                fval = fil_preset.config_value(fkey)
+                            except Exception:
+                                fval = None
+                            if fval is not None:
+                                full_cfg[fkey] = fval
+
             if full_cfg:
                 result["full_config"] = full_cfg
     return result

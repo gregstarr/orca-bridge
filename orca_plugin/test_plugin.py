@@ -935,33 +935,52 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                 def full_config_value(self, key: str) -> Any:
                     return self._values.get(key)
 
+            class FakeFilamentPreset:
+                def __init__(self, values: dict[str, Any]) -> None:
+                    self._values = values
+
+                def config_keys(self) -> list[str]:
+                    return list(self._values.keys())
+
+                def config_value(self, key: str) -> Any:
+                    return self._values.get(key)
+
+            fake_orca.host.current_filament_preset = lambda: FakeFilamentPreset(
+                {
+                    "nozzle_temperature": "250,250,250,235,250,250",
+                    "pressure_advance": "0.02,0.02,0.02,0.2,0.02,0.02",
+                }
+            )
             fake_orca.host.preset_bundle = lambda: FakePresetBundle(
                 {
                     "printer_settings_id": "Prusa MINI 0.4 nozzle - greg",
                     "print_settings_id": "0.20mm Standard @MINI - Copy",
-                    "filament_settings_id": '"PETG MINI GREG";"PLA Support"',
+                    "filament_settings_id": '"PETG MINI GREG"',
                     "printer_model": "Prusa MINI",
                     "printer_variant": "0.4",
                     "printer_technology": "FFF",
                     "nozzle_diameter": "0.4",
                     "nozzle_type": "brass",
-                    "filament_colour": '"#26A69A";"#FF0000"',
-                    "filament_type": "PETG;PLA",
+                    "filament_colour": '"#26A69A"',
+                    "filament_type": "PETG",
                     "line_width": "110%",
+                    "nozzle_temperature": "235",
                     "before_layer_change_gcode": ";BEFORE_LAYER_CHANGE\\nG92 E0\\n",
                 }
             )
             detected = mod._detect_host_orca_presets()
             self.assertEqual(detected["printer_settings_id"], "Prusa MINI 0.4 nozzle - greg")
             self.assertEqual(detected["print_settings_id"], "0.20mm Standard @MINI - Copy")
-            self.assertEqual(detected["filament_settings_id"], ["PETG MINI GREG", "PLA Support"])
+            self.assertEqual(detected["filament_settings_id"], ["PETG MINI GREG"])
             self.assertEqual(detected["printer_model"], "Prusa MINI")
             self.assertEqual(detected["printer_variant"], "0.4")
             self.assertEqual(detected["nozzle_type"], ["brass"])
             self.assertEqual(detected["nozzle_diameter"], ["0.4"])
-            self.assertEqual(detected["filament_colour"], ["#26A69A", "#FF0000"])
-            self.assertEqual(detected["filament_type"], ["PETG", "PLA"])
+            self.assertEqual(detected["filament_colour"], ["#26A69A"])
+            self.assertEqual(detected["filament_type"], ["PETG"])
             self.assertEqual(detected["full_config"]["line_width"], "110%")
+            self.assertEqual(detected["full_config"]["nozzle_temperature"], "250,250,250,235,250,250")
+            self.assertEqual(detected["full_config"]["pressure_advance"], "0.02,0.02,0.02,0.2,0.02,0.02")
             self.assertIn("G92 E0", detected["full_config"]["before_layer_change_gcode"])
 
             # Project-embedded (.3mf) names must be filtered out
