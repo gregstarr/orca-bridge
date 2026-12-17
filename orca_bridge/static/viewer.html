@@ -6,88 +6,345 @@
   <title>OrcaBridge Local G-Code Viewer</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg-viewport: #0f172a;
+      --bg-panel: #0b1120;
+      --bg-card: #111827;
+      --bg-raised: #162032;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --text: #f8fafc;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #ea580c;
+      --accent-hover: #c2410c;
+      --accent-soft: rgba(234, 88, 12, 0.16);
+      --accent-border: rgba(249, 115, 22, 0.45);
+      --warn: #fde68a;
+      --warn-bg: rgba(217, 119, 6, 0.14);
+      --warn-border: rgba(245, 158, 11, 0.45);
+      --err: #fecaca;
+      --err-bg: rgba(220, 38, 38, 0.16);
+      --err-border: rgba(220, 38, 38, 0.5);
+      --ok: #4ade80;
+      --ok-bg: rgba(34, 197, 94, 0.14);
+      --ok-border: rgba(34, 197, 94, 0.4);
+      --info: #7dd3fc;
+      --info-bg: rgba(56, 189, 248, 0.12);
+      --info-border: rgba(56, 189, 248, 0.35);
+      --purple: #d8b4fe;
+      --purple-bg: rgba(168, 85, 247, 0.14);
+      --purple-border: rgba(168, 85, 247, 0.38);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace;
+    }
+
     body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0b1120;
-      color: #f8fafc;
+      font-family: var(--font-sans);
+      background: var(--bg-panel);
+      color: var(--text);
       height: 100vh;
       display: grid;
-      grid-template-columns: 1fr 370px;
+      grid-template-columns: 1fr 390px;
       overflow: hidden;
     }
+
+    .hidden { display: none !important; }
+
     #viewport {
       position: relative;
       width: 100%;
       height: 100%;
-      background: #0f172a;
+      background: var(--bg-viewport);
       overflow: hidden;
+      user-select: none;
+      touch-action: none;
     }
-    canvas { width: 100%; height: 100%; display: block; }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      cursor: grab;
+    }
+
+    canvas:active { cursor: grabbing; }
+
     #hud {
       position: absolute;
       top: 14px;
       left: 14px;
+      max-width: calc(100% - 28px);
       background: rgba(11, 17, 32, 0.9);
-      border: 1px solid #334155;
+      border: 1px solid var(--border-strong);
       border-radius: 8px;
       padding: 8px 12px;
       font-size: 12px;
-      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-family: var(--font-mono);
       color: #e2e8f0;
       pointer-events: none;
+      backdrop-filter: blur(4px);
     }
+
+    #viewport-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(11, 17, 32, 0.82);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      z-index: 10;
+    }
+
+    .overlay-card {
+      max-width: 440px;
+      width: 100%;
+      background: var(--bg-panel);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      text-align: center;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+    }
+
+    .overlay-card h3 {
+      font-size: 16px;
+      font-weight: 600;
+    }
+
+    .overlay-card p {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
     #view-controls {
       position: absolute;
       bottom: 14px;
       left: 14px;
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
+      z-index: 4;
     }
+
     #view-controls button {
       padding: 6px 10px;
       font-size: 12px;
       background: rgba(15, 23, 42, 0.9);
+      border-color: var(--border-strong);
+      width: auto;
+      display: inline-flex;
     }
+
+    #nav-hint {
+      position: absolute;
+      bottom: 14px;
+      right: 14px;
+      background: rgba(11, 17, 32, 0.78);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 9px;
+      font-size: 11px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
     aside {
-      background: #0b1120;
-      border-left: 1px solid #1e293b;
-      padding: 18px;
+      background: var(--bg-panel);
+      border-left: 1px solid var(--border);
+      padding: 16px 18px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 15px;
     }
-    h1 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+
+    h1 { font-size: 16px; font-weight: 700; letter-spacing: -0.015em; }
+
     h2 {
       font-size: 11px;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      color: #94a3b8;
+      color: var(--text-muted);
       margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
+
     .meta {
       font-size: 12px;
-      color: #94a3b8;
-      font-family: ui-monospace, SFMono-Regular, monospace;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
     }
-    .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-    .stat {
-      background: #111827;
-      border: 1px solid #1e293b;
+
+    .banner {
       border-radius: 8px;
-      padding: 9px 10px;
+      padding: 9px 11px;
+      font-size: 12px;
+      line-height: 1.45;
+      word-break: break-word;
     }
-    .stat-label { font-size: 11px; color: #94a3b8; }
-    .stat-val {
-      font-size: 15px;
+
+    .banner.error {
+      background: var(--err-bg);
+      border: 1px solid var(--err-border);
+      color: var(--err);
+      font-family: var(--font-mono);
+    }
+
+    .banner.info {
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-border);
+      color: #86efac;
+    }
+
+    .banner.warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn);
+    }
+
+    /* Multi-plate switcher */
+    .plate-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .plate-tab {
+      padding: 6px 10px;
+      font-size: 12px;
       font-weight: 600;
-      font-family: ui-monospace, monospace;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      width: auto;
+    }
+
+    .plate-tab.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .stat {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+
+    .stat-label { font-size: 11px; color: var(--text-muted); }
+
+    .stat-val {
+      font-size: 14px;
+      font-weight: 600;
+      font-family: var(--font-mono);
       margin-top: 2px;
     }
-    .control { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
-    input[type="range"] { width: 100%; accent-color: #f97316; }
-    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+
+    .drc-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      color: var(--warn);
+      line-height: 1.4;
+    }
+
+    .pause-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .pause-chip {
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fde68a;
+      font-size: 11.5px;
+      font-family: var(--font-mono);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      width: auto;
+      text-align: left;
+    }
+
+    .pause-chip:hover {
+      background: rgba(245, 158, 11, 0.26);
+    }
+
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12.5px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: #f97316;
+      cursor: pointer;
+    }
+
+    input[type="range"]:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .row.check {
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .row.check input[type="checkbox"] {
+      accent-color: #f97316;
+      width: 14px;
+      height: 14px;
+    }
+
     .step-group { display: flex; align-items: center; gap: 4px; }
+
     .step-btn {
       width: 24px;
       height: 24px;
@@ -98,32 +355,75 @@
       font-size: 13px;
       border-radius: 6px;
     }
-    .actions { display: flex; flex-direction: column; gap: 8px; }
-    button, a.action-btn {
-      padding: 9px 14px;
+
+    /* Segmented color mode switcher */
+    .mode-switcher {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      background: #0b1120;
+      border: 1px solid var(--border);
       border-radius: 8px;
-      border: 1px solid #334155;
-      background: #1e293b;
-      color: #f8fafc;
-      font-size: 13px;
-      font-weight: 500;
-      cursor: pointer;
-      text-decoration: none;
-      text-align: center;
-      display: block;
+      padding: 3px;
     }
-    button.primary { background: #ea580c; border-color: #ea580c; }
-    button:hover, a.action-btn:hover { opacity: 0.92; }
-    button:disabled { opacity: 0.55; cursor: default; }
+
+    .mode-btn {
+      padding: 6px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      text-align: center;
+    }
+
+    .mode-btn.active {
+      background: #1e293b;
+      border-color: var(--border-strong);
+      color: #f8fafc;
+    }
+
+    .mode-btn:hover:not(.active) {
+      color: #e2e8f0;
+    }
+
+    .ramp-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .ramp-bar {
+      height: 12px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: linear-gradient(90deg, #2563eb 0%, #06b6d4 25%, #22c55e 50%, #eab308 75%, #ef4444 100%);
+    }
+
+    .ramp-ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: #cbd5e1;
+    }
+
     .legend {
       display: flex;
       flex-direction: column;
       gap: 5px;
-      background: #111827;
-      border: 1px solid #1e293b;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
       border-radius: 8px;
       padding: 10px;
     }
+
     .legend-item {
       display: flex;
       align-items: center;
@@ -133,7 +433,15 @@
       cursor: pointer;
       user-select: none;
     }
-    .legend-left { display: flex; align-items: center; gap: 8px; }
+
+    .legend-item.static { cursor: default; }
+
+    .legend-left { display: flex; align-items: center; gap: 7px; }
+
+    .legend-left input[type="checkbox"] {
+      accent-color: #f97316;
+    }
+
     .swatch {
       width: 11px;
       height: 11px;
@@ -141,39 +449,169 @@
       flex-shrink: 0;
       border: 1px solid rgba(255, 255, 255, 0.25);
     }
-    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .actions-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 7px;
+    }
+
+    button, a.action-btn {
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: #1e293b;
+      color: #f8fafc;
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      text-align: center;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 120ms ease, opacity 120ms ease;
+    }
+
+    button.primary { background: var(--accent); border-color: var(--accent); }
+    button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+    button:hover:not(:disabled):not(.primary):not(.plate-tab):not(.mode-btn):not(.pause-chip),
+    a.action-btn:hover { background: #273549; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 6px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      font-family: var(--font-mono);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-raised);
+      color: #cbd5e1;
+      white-space: nowrap;
+    }
+    .pill.accent { background: var(--accent-soft); border-color: var(--accent-border); color: #fdba74; }
+    .pill.info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+    .pill.purple { background: var(--purple-bg); border-color: var(--purple-border); color: var(--purple); }
+    .pill.ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+    .pill.muted { background: rgba(100, 116, 139, 0.14); border-color: rgba(100, 116, 139, 0.35); color: #94a3b8; }
+
+    .asm-block {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 8px;
+    }
+
+    .asm-head {
+      padding: 7px 10px;
+      background: #0d1526;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    .asm-promoted {
+      padding: 5px 10px;
+      background: rgba(234, 88, 12, 0.06);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      font-size: 11px;
+    }
+
+    .kv-chip {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #cbd5e1;
+    }
+
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
     th, td {
       text-align: left;
-      padding: 6px 4px;
-      border-bottom: 1px solid #1e293b;
+      padding: 6px 8px;
+      border-top: 1px solid var(--border);
       vertical-align: top;
     }
-    th { color: #94a3b8; font-weight: 500; }
-    code { font-family: ui-monospace, monospace; font-size: 11px; color: #cbd5e1; }
-    .warn {
-      background: rgba(217, 119, 6, 0.14);
-      border: 1px solid rgba(217, 119, 6, 0.45);
-      border-radius: 8px;
-      padding: 8px 10px;
-      font-size: 12px;
-      color: #fde68a;
+    thead th {
+      border-top: none;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .pill-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    @media (max-width: 900px) {
+      body {
+        height: auto;
+        min-height: 100vh;
+        grid-template-columns: 1fr;
+        grid-template-rows: 54vh auto;
+        overflow: auto;
+      }
+      #viewport { height: 54vh; min-height: 320px; }
+      aside { border-left: none; border-top: 1px solid var(--border); overflow-y: visible; }
+      #nav-hint { display: none; }
     }
   </style>
 </head>
 <body>
   <div id="viewport">
     <canvas id="gcode-canvas"></canvas>
-    <div id="hud">Loading slice...</div>
-    <div id="view-controls">
-      <button id="btn-fit" type="button" title="Reset camera (R)">Reset View</button>
-      <button id="btn-top" type="button" title="Top-down view">Top</button>
-      <button id="btn-iso" type="button" title="Isometric view">Iso</button>
+    <div id="hud">Loading job...</div>
+    <div id="viewport-overlay" class="hidden">
+      <div class="overlay-card">
+        <h3 id="overlay-title">Not sliced yet</h3>
+        <p id="overlay-body"></p>
+        <div id="overlay-actions" style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;"></div>
+      </div>
     </div>
+    <div id="view-controls">
+      <button id="btn-fit" type="button" title="Fit print in view (R)">Fit</button>
+      <button id="btn-iso" type="button" title="Isometric view">Iso</button>
+      <button id="btn-top" type="button" title="Top-down view">Top</button>
+      <button id="btn-front" type="button" title="Front view">Front</button>
+    </div>
+    <div id="nav-hint">Left-drag Orbit · Right/Shift-drag Pan · Scroll Zoom · ↑/↓ Layer</div>
   </div>
+
   <aside>
     <div>
-      <h1>OrcaBridge Preview</h1>
+      <h1>OrcaBridge G-Code Viewer</h1>
       <div id="job-meta" class="meta">Loading job...</div>
+    </div>
+
+    <div id="error-banner" class="banner error hidden" role="alert"></div>
+    <div id="info-banner" class="banner info hidden" role="status"></div>
+
+    <div id="plates-section" class="hidden">
+      <h2>Build Plate</h2>
+      <div id="plate-tabs" class="plate-tabs"></div>
     </div>
 
     <div class="stats-grid">
@@ -183,7 +621,12 @@
       <div class="stat"><div class="stat-label">Length</div><div id="stat-len" class="stat-val">--</div></div>
     </div>
 
-    <div id="drc-box"></div>
+    <div id="drc-box" class="drc-stack"></div>
+
+    <div id="pauses-section" class="hidden">
+      <h2><span>Print Pauses (Click to Jump)</span><span id="pauses-count" class="meta"></span></h2>
+      <div id="pause-chips" class="pause-chips"></div>
+    </div>
 
     <div class="control">
       <div class="row">
@@ -202,153 +645,373 @@
       </div>
       <input id="min-layer" type="range" min="1" max="1" value="1" />
 
-      <div class="row" style="margin-top:4px;">
-        <label for="bead-scale">Path Thickness</label>
-        <span id="bead-scale-val" class="meta">1.15x</span>
+      <div class="row" style="margin-top:2px;">
+        <label for="move-scrubber">Layer Move Order</label>
+        <span id="move-scrubber-val" class="meta">0 / 0</span>
       </div>
-      <input id="bead-scale" type="range" min="0.7" max="1.8" step="0.05" value="1.15" />
+      <input id="move-scrubber" type="range" min="0" max="0" value="0" />
 
-      <label class="row" style="margin-top:4px;">
+      <div class="row" style="margin-top:2px;">
+        <label for="bead-scale">Path Thickness</label>
+        <span id="bead-scale-val" class="meta">1.10x</span>
+      </div>
+      <input id="bead-scale" type="range" min="0.65" max="1.80" step="0.05" value="1.10" />
+
+      <label class="row check" style="margin-top:2px;">
         <span>Dim Lower Layers (Highlight Active)</span>
         <input id="toggle-dim" type="checkbox" checked />
       </label>
-      <label class="row">
+      <label class="row check">
         <span>Single Layer Only</span>
         <input id="toggle-single" type="checkbox" />
       </label>
-      <label class="row">
+      <label class="row check">
         <span>Show Travel Moves</span>
         <input id="toggle-travel" type="checkbox" />
       </label>
     </div>
 
     <div>
-      <h2>Feature Types (Click to Toggle)</h2>
+      <h2>Color Mode</h2>
+      <div id="mode-switcher" class="mode-switcher" role="tablist" aria-label="Color mode">
+        <button class="mode-btn active" type="button" data-mode="0">Feature</button>
+        <button class="mode-btn" type="button" data-mode="1">Speed</button>
+        <button class="mode-btn" type="button" data-mode="2">Flow</button>
+        <button class="mode-btn" type="button" data-mode="3">Extruder</button>
+      </div>
+    </div>
+
+    <div id="legend-section">
+      <h2><span id="legend-heading">Feature Types (Click to Toggle)</span></h2>
+      <div id="ramp-box" class="ramp-box hidden">
+        <div class="ramp-bar"></div>
+        <div class="ramp-ticks">
+          <span id="ramp-min">0</span>
+          <span id="ramp-mid">50</span>
+          <span id="ramp-max">100</span>
+        </div>
+      </div>
       <div id="legend" class="legend">
-        <div class="meta">Parsing G-code...</div>
+        <div class="meta">Waiting for G-code...</div>
       </div>
     </div>
 
     <div class="actions">
       <button id="btn-open-orca" class="primary" type="button">Open in Orca Slicer</button>
-      <a id="btn-download-3mf" class="action-btn" href="#" download>Download .3mf</a>
-      <button id="btn-reslice" type="button">Re-Slice Latest Microversion</button>
+      <div class="actions-row">
+        <a id="btn-download-3mf" class="action-btn" href="#" download>Download .3mf</a>
+        <button id="btn-reload" type="button">Reload Latest</button>
+      </div>
     </div>
 
-    <div>
-      <h2>Applied Onshape Overrides</h2>
-      <table>
-        <thead><tr><th>Part</th><th>Subtype / Overrides</th></tr></thead>
-        <tbody id="parts-body"></tbody>
-      </table>
+    <div id="assemblies-section">
+      <h2>Assemblies &amp; Overrides</h2>
+      <div id="assemblies-list"></div>
+    </div>
+
+    <div id="excluded-section" class="hidden">
+      <h2>Excluded Before Export</h2>
+      <div id="excluded-list" class="pill-wrap"></div>
     </div>
   </aside>
 
-  <script type="module">
-    import * as THREE from 'https://esm.sh/three@0.170.0';
-    import { OrbitControls } from 'https://esm.sh/three@0.170.0/examples/jsm/controls/OrbitControls.js';
+  <script>
+    'use strict';
 
+    // =========================================================================
+    // 1. Palettes & Shared Constants
+    // =========================================================================
     const FEATURE_PALETTE = [
-      { id: 'outer_wall', label: 'Outer Wall', hex: '#f97316' },
-      { id: 'inner_wall', label: 'Inner Wall', hex: '#facc15' },
-      { id: 'overhang_wall', label: 'Overhang Wall', hex: '#38bdf8' },
-      { id: 'bridge', label: 'Bridge', hex: '#22d3ee' },
-      { id: 'sparse_infill', label: 'Sparse Infill', hex: '#ef4444' },
-      { id: 'solid_infill', label: 'Solid / Top / Bottom', hex: '#c084fc' },
-      { id: 'support', label: 'Support', hex: '#22c55e' },
-      { id: 'skirt_brim', label: 'Skirt / Brim', hex: '#94a3b8' },
-      { id: 'other', label: 'Other Extrusion', hex: '#e2e8f0' },
+      { id: 0, key: 'outer_wall', label: 'Outer Wall', hex: '#f97316', rgb: [0.976, 0.451, 0.086] },
+      { id: 1, key: 'inner_wall', label: 'Inner Wall', hex: '#facc15', rgb: [0.980, 0.800, 0.082] },
+      { id: 2, key: 'overhang_wall', label: 'Overhang Wall', hex: '#38bdf8', rgb: [0.220, 0.741, 0.973] },
+      { id: 3, key: 'bridge', label: 'Bridge', hex: '#22d3ee', rgb: [0.133, 0.827, 0.933] },
+      { id: 4, key: 'sparse_infill', label: 'Sparse Infill', hex: '#ef4444', rgb: [0.937, 0.267, 0.267] },
+      { id: 5, key: 'solid_infill', label: 'Solid / Top / Bottom', hex: '#c084fc', rgb: [0.753, 0.518, 0.988] },
+      { id: 6, key: 'gap_infill', label: 'Gap Infill', hex: '#fb7185', rgb: [0.984, 0.443, 0.522] },
+      { id: 7, key: 'support', label: 'Support', hex: '#22c55e', rgb: [0.133, 0.773, 0.369] },
+      { id: 8, key: 'support_interface', label: 'Support Interface', hex: '#14b8a6', rgb: [0.078, 0.722, 0.651] },
+      { id: 9, key: 'skirt_brim', label: 'Skirt / Brim / Prime', hex: '#94a3b8', rgb: [0.580, 0.639, 0.722] },
+      { id: 10, key: 'other', label: 'Other Extrusion', hex: '#e2e8f0', rgb: [0.886, 0.910, 0.941] },
     ];
-    const PALETTE_BY_ID = Object.fromEntries(
-      FEATURE_PALETTE.map((f) => [f.id, { ...f, color: new THREE.Color(f.hex) }])
-    );
 
-    function classifyFeatureType(rawType) {
-      const t = (rawType || '').toLowerCase().trim();
-      if (!t) return 'other';
-      if (t.includes('overhang')) return 'overhang_wall';
-      if (t.includes('bridge')) return 'bridge';
-      if (t.includes('outer wall') || t.includes('external perimeter')) return 'outer_wall';
-      if (t.includes('inner wall') || t.includes('perimeter')) return 'inner_wall';
-      if (t.includes('sparse infill') || t === 'infill' || t.includes('internal infill')) return 'sparse_infill';
-      if (t.includes('solid') || t.includes('top surface') || t.includes('bottom surface') || t.includes('ironing') || t.includes('gap fill')) return 'solid_infill';
-      if (t.includes('support')) return 'support';
-      if (t.includes('skirt') || t.includes('brim') || t.includes('wipe') || t.includes('prime')) return 'skirt_brim';
-      return 'other';
-    }
+    const TOOL_PALETTE = [
+      { id: 0, label: 'Extruder 1 (T0)', hex: '#f97316', rgb: [0.976, 0.451, 0.086] },
+      { id: 1, label: 'Extruder 2 (T1)', hex: '#38bdf8', rgb: [0.220, 0.741, 0.973] },
+      { id: 2, label: 'Extruder 3 (T2)', hex: '#22c55e', rgb: [0.133, 0.773, 0.369] },
+      { id: 3, label: 'Extruder 4 (T3)', hex: '#c084fc', rgb: [0.753, 0.518, 0.988] },
+      { id: 4, label: 'Extruder 5 (T4)', hex: '#facc15', rgb: [0.980, 0.800, 0.082] },
+      { id: 5, label: 'Extruder 6 (T5)', hex: '#fb7185', rgb: [0.984, 0.443, 0.522] },
+      { id: 6, label: 'Extruder 7 (T6)', hex: '#2dd4bf', rgb: [0.176, 0.831, 0.749] },
+      { id: 7, label: 'Extruder 8 (T7)', hex: '#e2e8f0', rgb: [0.886, 0.910, 0.941] },
+    ];
 
-    function parseOrcaGCode(gcodeText) {
+    const RESERVED_ROUTING_KEYS = new Set([
+      'subtype',
+      'orca_support_role',
+      'orca_parent_id',
+      'orca_assembly',
+      'assembly',
+      'exclude',
+      'plate',
+      'copies',
+      'keep_bed_xy',
+      'name',
+      'matrix',
+      'extra_overrides',
+      'extruder',
+    ]);
+
+    const ROLE_LABELS = {
+      smart_support: 'Smart Support',
+      smart_drum: 'Smart Drum',
+      support_drum: 'Smart Support',
+      base_flange: 'Base Flange',
+      interface_cap: 'Interface Cap',
+      anti_wobble_fin: 'Anti-Wobble Fin',
+      blocker: 'Support Blocker',
+      support_blocker: 'Support Blocker',
+      support_enforcer: 'Support Enforcer',
+      modifier_part: 'Modifier',
+      negative_part: 'Negative Volume',
+    };
+
+    // =========================================================================
+    // 2. Self-Contained G-Code Parser (Runs in Inline Blob Web Worker + Fallback)
+    // =========================================================================
+    function parseOrcaGCodeCore(gcodeText) {
+      function classifyFeatureId(rawType) {
+        const t = (rawType || '').toLowerCase().trim();
+        if (!t) return 10;
+        if (t.includes('support interface') || t.includes('support_interface')) return 8;
+        if (t.includes('support')) return 7;
+        if (t.includes('overhang')) return 2;
+        if (t.includes('bridge')) return 3;
+        if (t.includes('gap infill') || t.includes('gap fill') || t.includes('gap_infill')) return 6;
+        if (t.includes('outer wall') || t.includes('external perimeter')) return 0;
+        if (t.includes('inner wall') || t.includes('perimeter')) return 1;
+        if (t.includes('sparse infill') || t === 'infill' || t.includes('internal infill')) return 4;
+        if (t.includes('solid') || t.includes('top surface') || t.includes('bottom surface') || t.includes('ironing')) return 5;
+        if (t.includes('skirt') || t.includes('brim') || t.includes('wipe') || t.includes('prime') || t.includes('custom')) return 9;
+        return 10;
+      }
+
+      // Dynamic Float32 buffer builder
+      function createBuf(initialCap) {
+        return { data: new Float32Array(initialCap), len: 0 };
+      }
+      function ensureCap(buf, extra) {
+        if (buf.len + extra <= buf.data.length) return;
+        let nextCap = buf.data.length * 2;
+        while (nextCap < buf.len + extra) nextCap *= 2;
+        const next = new Float32Array(nextCap);
+        next.set(buf.data.subarray(0, buf.len));
+        buf.data = next;
+      }
+
+      // 12 floats per extrusion segment:
+      // [x1, y1, z1, width, x2, y2, z2, height, speedMmS, flowMm3s, layerIndex(1-based), feat + tool*32]
+      const SEG_STRIDE = 12;
+      const segBuf = createBuf(65536 * SEG_STRIDE);
+      // 6 floats per travel line: [x1, y1, z1, x2, y2, z2]
+      const travelBuf = createBuf(16384 * 6);
+
+      const FILAMENT_AREA_MM2 = Math.PI * 0.875 * 0.875; // 1.75mm filament = 2.40528 mm^2
+
       const layers = [];
-      let curLayer = { index: 1, z: 0.2, height: 0.2, extrusions: [], travels: [] };
-      let hasExplicitLayerChange = false;
+      let curLayer = {
+        index: 1,
+        z: 0.2,
+        height: 0.2,
+        segStart: 0,
+        segCount: 0,
+        travelVertStart: 0,
+        travelVertCount: 0,
+      };
 
-      let x = 0, y = 0, z = 0, e = 0;
-      let absXYZ = true;
-      let absE = false; // Orca/Prusa typically uses M83 relative extrusion; M82 switches to absolute
-      let curFeature = 'other';
-      let curWidth = 0.44;
-      let curHeight = 0.2;
+      const countsByFeature = new Int32Array(11);
+      const countsByTool = new Int32Array(16);
+      const gcodePauses = [];
+      const seenPauseLayers = new Set();
 
-      const countsByFeature = {};
       const bounds = {
         minX: Infinity, maxX: -Infinity,
         minY: Infinity, maxY: -Infinity,
         minZ: Infinity, maxZ: -Infinity,
       };
+
+      let speedSample = [];
+      let flowSample = [];
+      let totalSegCounter = 0;
+
+      let x = 0, y = 0, z = 0, e = 0;
+      let absXYZ = true;
+      let absE = false; // Orca/Prusa defaults to M83 relative E; M82 switches to absolute
+      let curFeature = 10;
+      let curTool = 0;
+      let curWidth = 0.44;
+      let curHeight = 0.2;
+      let curSpeedMmS = 60.0;
       let inPrintBody = false;
+      let hasExplicitLayerChange = false;
 
-      const pushExtrusion = (x1, y1, x2, y2, zVal) => {
-        curLayer.extrusions.push({
-          x1, y1, z1: zVal,
-          x2, y2, z2: zVal,
-          w: curWidth,
-          h: curHeight,
-          feat: curFeature,
+      function resetBoundsAndPrePrint() {
+        bounds.minX = Infinity; bounds.maxX = -Infinity;
+        bounds.minY = Infinity; bounds.maxY = -Infinity;
+        bounds.minZ = Infinity; bounds.maxZ = -Infinity;
+        segBuf.len = 0;
+        travelBuf.len = 0;
+        countsByFeature.fill(0);
+        countsByTool.fill(0);
+        speedSample = [];
+        flowSample = [];
+        totalSegCounter = 0;
+        gcodePauses.length = 0;
+        seenPauseLayers.clear();
+        curLayer = {
+          index: 1,
+          z: z > 0 ? z : curHeight,
+          height: curHeight,
+          segStart: 0,
+          segCount: 0,
+          travelVertStart: 0,
+          travelVertCount: 0,
+        };
+      }
+
+      function recordPause(cmdLabel, noteText) {
+        const li = curLayer.index;
+        if (seenPauseLayers.has(li)) return;
+        seenPauseLayers.add(li);
+        gcodePauses.push({
+          layerIndex: li,
+          z: curLayer.z > 0 ? curLayer.z : z,
+          cmd: cmdLabel,
+          note: noteText || ('Print pause (' + cmdLabel + ')'),
         });
-        countsByFeature[curFeature] = (countsByFeature[curFeature] || 0) + 1;
-        // Exclude start-G-code purge lines before first ;LAYER_CHANGE from camera framing bounds
-        if (inPrintBody || !hasExplicitLayerChange) {
-          if (x1 < bounds.minX) bounds.minX = x1;
-          if (x2 < bounds.minX) bounds.minX = x2;
-          if (x1 > bounds.maxX) bounds.maxX = x1;
-          if (x2 > bounds.maxX) bounds.maxX = x2;
-          if (y1 < bounds.minY) bounds.minY = y1;
-          if (y2 < bounds.minY) bounds.minY = y2;
-          if (y1 > bounds.maxY) bounds.maxY = y1;
-          if (y2 > bounds.maxY) bounds.maxY = y2;
-          if (zVal < bounds.minZ) bounds.minZ = zVal;
-          if (zVal > bounds.maxZ) bounds.maxZ = zVal;
-        }
-      };
+      }
 
-      const commitLayerIfNonEmpty = () => {
-        if (curLayer.extrusions.length > 0 || curLayer.travels.length > 0) {
+      function pushExtrusion(x1, y1, z1, x2, y2, z2, dE) {
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const dz = z2 - z1;
+        const xyLen = Math.hypot(dx, dy);
+        if (xyLen < 1e-5) return;
+
+        const segLen = Math.hypot(xyLen, dz);
+        const speed = curSpeedMmS > 0.1 ? curSpeedMmS : 40.0;
+        let flow = 0;
+        if (dE > 1e-7 && segLen > 1e-5) {
+          flow = (dE / segLen) * speed * FILAMENT_AREA_MM2;
+        } else {
+          flow = curWidth * curHeight * speed;
+        }
+        if (!Number.isFinite(flow) || flow < 0) flow = 0;
+        if (flow > 120) flow = curWidth * curHeight * speed;
+
+        ensureCap(segBuf, SEG_STRIDE);
+        const off = segBuf.len;
+        const d = segBuf.data;
+        d[off]      = x1;
+        d[off + 1]  = y1;
+        d[off + 2]  = z1;
+        d[off + 3]  = curWidth;
+        d[off + 4]  = x2;
+        d[off + 5]  = y2;
+        d[off + 6]  = z2;
+        d[off + 7]  = curHeight;
+        d[off + 8]  = speed;
+        d[off + 9]  = flow;
+        d[off + 10] = curLayer.index;
+        d[off + 11] = (curFeature & 31) + ((curTool & 15) * 32);
+        segBuf.len += SEG_STRIDE;
+
+        curLayer.segCount++;
+        countsByFeature[curFeature]++;
+        countsByTool[curTool & 15]++;
+        totalSegCounter++;
+
+        // Reservoir-style sampling (up to 4096 values) for robust speed/flow color ranges
+        if (speedSample.length < 4096) {
+          speedSample.push(speed);
+          flowSample.push(flow);
+        } else if ((totalSegCounter & 15) === 0) {
+          const slot = (totalSegCounter >> 4) & 4095;
+          speedSample[slot] = speed;
+          flowSample[slot] = flow;
+        }
+
+        if (x1 < bounds.minX) bounds.minX = x1;
+        if (x2 < bounds.minX) bounds.minX = x2;
+        if (x1 > bounds.maxX) bounds.maxX = x1;
+        if (x2 > bounds.maxX) bounds.maxX = x2;
+        if (y1 < bounds.minY) bounds.minY = y1;
+        if (y2 < bounds.minY) bounds.minY = y2;
+        if (y1 > bounds.maxY) bounds.maxY = y1;
+        if (y2 > bounds.maxY) bounds.maxY = y2;
+        if (z1 < bounds.minZ) bounds.minZ = z1;
+        if (z2 < bounds.minZ) bounds.minZ = z2;
+        if (z1 > bounds.maxZ) bounds.maxZ = z1;
+        if (z2 > bounds.maxZ) bounds.maxZ = z2;
+      }
+
+      function pushTravel(x1, y1, z1, x2, y2, z2) {
+        ensureCap(travelBuf, 6);
+        const off = travelBuf.len;
+        const d = travelBuf.data;
+        d[off]     = x1;
+        d[off + 1] = y1;
+        d[off + 2] = z1;
+        d[off + 3] = x2;
+        d[off + 4] = y2;
+        d[off + 5] = z2;
+        travelBuf.len += 6;
+        curLayer.travelVertCount += 2;
+      }
+
+      function commitLayerIfNonEmpty() {
+        if (curLayer.segCount > 0 || curLayer.travelVertCount > 0) {
           layers.push(curLayer);
         }
-      };
+      }
 
-      const lines = gcodeText.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const raw = lines[i].trim();
+      function startNextLayer(nextZ) {
+        commitLayerIfNonEmpty();
+        curLayer = {
+          index: layers.length + 1,
+          z: nextZ,
+          height: curHeight,
+          segStart: segBuf.len / SEG_STRIDE,
+          segCount: 0,
+          travelVertStart: travelBuf.len / 3,
+          travelVertCount: 0,
+        };
+      }
+
+      const len = gcodeText.length;
+      let lineStart = 0;
+
+      while (lineStart < len) {
+        let lineEnd = gcodeText.indexOf('\n', lineStart);
+        if (lineEnd === -1) lineEnd = len;
+        let rawEnd = lineEnd;
+        if (rawEnd > lineStart && gcodeText.charCodeAt(rawEnd - 1) === 13) rawEnd--;
+        const raw = gcodeText.slice(lineStart, rawEnd).trim();
+        lineStart = lineEnd + 1;
         if (!raw) continue;
 
-        if (raw.startsWith(';')) {
+        if (raw.charCodeAt(0) === 59) { // ';'
           const comment = raw.slice(1).trim();
+          if (comment === 'EXECUTABLE_BLOCK_END' || comment.startsWith('EXECUTABLE_BLOCK_END')) {
+            break;
+          }
           if (comment === 'LAYER_CHANGE' || comment.startsWith('LAYER_CHANGE')) {
             if (!inPrintBody) {
-              // Drop pre-print purge line layer so Layer 1 is the real first layer
-              curLayer = { index: 1, z, height: curHeight, extrusions: [], travels: [] };
-              for (const k of Object.keys(countsByFeature)) delete countsByFeature[k];
+              // Fix purge-line bounds leak: wipe pre-print lines & reset bounds at first real layer!
+              resetBoundsAndPrePrint();
               inPrintBody = true;
             } else {
-              commitLayerIfNonEmpty();
-              curLayer = {
-                index: layers.length + 1,
-                z,
-                height: curHeight,
-                extrusions: [],
-                travels: [],
-              };
+              startNextLayer(z);
             }
             hasExplicitLayerChange = true;
           } else if (comment.startsWith('Z:')) {
@@ -359,7 +1022,7 @@
             }
           } else if (comment.startsWith('HEIGHT:')) {
             const hv = parseFloat(comment.slice(7));
-            if (Number.isFinite(hv) && hv > 0.02 && hv < 2.0) {
+            if (Number.isFinite(hv) && hv > 0.02 && hv < 2.5) {
               curHeight = hv;
               curLayer.height = hv;
             }
@@ -369,13 +1032,16 @@
               curWidth = wv;
             }
           } else if (comment.startsWith('TYPE:')) {
-            curFeature = classifyFeatureType(comment.slice(5));
+            curFeature = classifyFeatureId(comment.slice(5));
+          } else if (comment.toUpperCase().startsWith('PAUSE_PRINT') || comment.toUpperCase().startsWith('PAUSE:')) {
+            recordPause('PAUSE_PRINT', comment);
           }
           continue;
         }
 
         const semiIdx = raw.indexOf(';');
         const cmdLine = (semiIdx >= 0 ? raw.slice(0, semiIdx) : raw).trim();
+        const inlineComment = semiIdx >= 0 ? raw.slice(semiIdx + 1).trim() : '';
         if (!cmdLine) continue;
 
         const tokens = cmdLine.split(/\s+/);
@@ -385,8 +1051,22 @@
         if (cmd === 'G91') { absXYZ = false; continue; }
         if (cmd === 'M82') { absE = true; continue; }
         if (cmd === 'M83') { absE = false; continue; }
+        if (cmd === 'G28') {
+          if (tokens.length === 1) {
+            x = 0; y = 0; z = 0;
+          } else {
+            for (let t = 1; t < tokens.length; t++) {
+              const c = tokens[t][0].toUpperCase();
+              if (c === 'X') x = 0;
+              else if (c === 'Y') y = 0;
+              else if (c === 'Z') z = 0;
+            }
+          }
+          continue;
+        }
         if (cmd === 'G92') {
           for (let t = 1; t < tokens.length; t++) {
+            if (tokens[t].length < 2) continue;
             const code = tokens[t][0].toUpperCase();
             const val = parseFloat(tokens[t].slice(1));
             if (!Number.isFinite(val)) continue;
@@ -394,6 +1074,28 @@
             else if (code === 'X') x = val;
             else if (code === 'Y') y = val;
             else if (code === 'Z') z = val;
+          }
+          continue;
+        }
+        if (cmd.length >= 2 && cmd[0] === 'T' && /^\d+$/.test(cmd.slice(1))) {
+          const toolIdx = parseInt(cmd.slice(1), 10);
+          if (toolIdx >= 0 && toolIdx < 16) curTool = toolIdx;
+          continue;
+        }
+        if (cmd === 'M600' || cmd === 'M601' || cmd === 'M25' || cmd === 'PAUSE') {
+          if (inPrintBody || !hasExplicitLayerChange) {
+            recordPause(cmd, inlineComment || ('Print pause (' + cmd + ')'));
+          }
+          continue;
+        }
+        if (cmd === 'M400') {
+          for (let t = 1; t < tokens.length; t++) {
+            if (tokens[t].toUpperCase() === 'U1') {
+              if (inPrintBody || !hasExplicitLayerChange) {
+                recordPause('M400 U1', inlineComment || 'Print pause (M400 U1)');
+              }
+              break;
+            }
           }
           continue;
         }
@@ -405,6 +1107,7 @@
         let arcI = 0, arcJ = 0;
         let hasE = false;
         let hasZ = false;
+
         for (let t = 1; t < tokens.length; t++) {
           const tok = tokens[t];
           if (tok.length < 2) continue;
@@ -419,6 +1122,8 @@
           } else if (code === 'E') {
             hasE = true;
             ne = absE ? val : e + val;
+          } else if (code === 'F') {
+            if (val > 0) curSpeedMmS = val / 60.0;
           } else if (code === 'I') {
             arcI = val;
           } else if (code === 'J') {
@@ -431,15 +1136,9 @@
         const dy = ny - y;
         const dist2 = dx * dx + dy * dy;
 
-        if (!hasExplicitLayerChange && hasZ && nz > curLayer.z + 0.01 && curLayer.extrusions.length > 0) {
-          commitLayerIfNonEmpty();
-          curLayer = {
-            index: layers.length + 1,
-            z: nz,
-            height: Math.max(0.08, Math.min(0.6, nz - curLayer.z)),
-            extrusions: [],
-            travels: [],
-          };
+        if (!hasExplicitLayerChange && hasZ && nz > curLayer.z + 0.01 && curLayer.segCount > 0) {
+          curHeight = Math.max(0.08, Math.min(0.6, nz - curLayer.z));
+          startNextLayer(nz);
         }
 
         if (isArc && dE > 1e-6 && (Math.abs(arcI) > 1e-6 || Math.abs(arcJ) > 1e-6)) {
@@ -456,373 +1155,1225 @@
           }
           if (dist2 < 1e-6) sweep = (cmd === 'G2' ? -Math.PI * 2 : Math.PI * 2);
           const arcLen = Math.abs(sweep) * radius;
-          const steps = Math.max(4, Math.min(48, Math.ceil(arcLen / 0.8)));
-          let px = x, py = y;
+          const steps = Math.max(4, Math.min(64, Math.ceil(arcLen / 0.75)));
+          const stepDE = dE / steps;
+          let px = x, py = y, pz = z;
           for (let s = 1; s <= steps; s++) {
-            const ang = startAng + (sweep * s) / steps;
+            const frac = s / steps;
+            const ang = startAng + sweep * frac;
             const sx = (s === steps) ? nx : cx + radius * Math.cos(ang);
             const sy = (s === steps) ? ny : cy + radius * Math.sin(ang);
-            pushExtrusion(px, py, sx, sy, nz);
-            px = sx;
-            py = sy;
+            const sz = (s === steps) ? nz : (z + (nz - z) * frac);
+            pushExtrusion(px, py, pz, sx, sy, sz, stepDE);
+            px = sx; py = sy; pz = sz;
           }
         } else if (dE > 1e-6 && dist2 > 1e-7) {
-          pushExtrusion(x, y, nx, ny, nz);
+          // True 3D z1 -> z2 extrusion (spiral vase / helical safe)
+          pushExtrusion(x, y, z, nx, ny, nz, dE);
         } else if (dist2 > 1e-5 || Math.abs(nz - z) > 1e-5) {
-          curLayer.travels.push(x, y, z, nx, ny, nz);
+          pushTravel(x, y, z, nx, ny, nz);
         }
 
         x = nx; y = ny; z = nz; e = ne;
       }
 
       commitLayerIfNonEmpty();
+
       if (!Number.isFinite(bounds.minX)) {
         bounds.minX = 0; bounds.maxX = 100;
         bounds.minY = 0; bounds.maxY = 100;
         bounds.minZ = 0; bounds.maxZ = 20;
       }
-      return { layers, countsByFeature, bounds };
+
+      function computeRange(arr, fallbackMin, fallbackMax) {
+        if (!arr.length) return { min: fallbackMin, max: fallbackMax };
+        arr.sort((a, b) => a - b);
+        const lo = arr[Math.floor(arr.length * 0.02)];
+        const hi = arr[Math.min(arr.length - 1, Math.floor(arr.length * 0.98))];
+        if (hi - lo < 0.1) {
+          return { min: Math.max(0, lo - 1), max: hi + 1 };
+        }
+        return { min: lo, max: hi };
+      }
+
+      const speedRange = computeRange(speedSample, 10, 120);
+      const flowRange = computeRange(flowSample, 1, 15);
+
+      return {
+        layers,
+        segBuf: segBuf.data.slice(0, segBuf.len),
+        travelBuf: travelBuf.data.slice(0, travelBuf.len),
+        totalSegs: segBuf.len / SEG_STRIDE,
+        countsByFeature: Array.from(countsByFeature),
+        countsByTool: Array.from(countsByTool),
+        bounds,
+        speedRange,
+        flowRange,
+        gcodePauses,
+      };
     }
 
-    // Three.js Z-up studio scene (matching CAD / OrcaSlicer Z-up coordinates)
+    // Inline Blob Web Worker manager with main-thread fallback
+    let parserWorker = null;
+    let parserWorkerFailed = false;
+    let parseReqSeq = 0;
+
+    function getParserWorker() {
+      if (parserWorkerFailed) return null;
+      if (parserWorker) return parserWorker;
+      if (typeof Worker === 'undefined' || typeof Blob === 'undefined') {
+        parserWorkerFailed = true;
+        return null;
+      }
+      try {
+        const src =
+          parseOrcaGCodeCore.toString() +
+          '\nself.onmessage = function(e) {' +
+          '  try {' +
+          '    const res = parseOrcaGCodeCore(e.data.gcode);' +
+          '    self.postMessage({ id: e.data.id, ok: true, result: res }, [res.segBuf.buffer, res.travelBuf.buffer]);' +
+          '  } catch (err) {' +
+          '    self.postMessage({ id: e.data.id, ok: false, error: String(err && err.message ? err.message : err) });' +
+          '  }' +
+          '};';
+        const blob = new Blob([src], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        parserWorker = new Worker(url);
+        URL.revokeObjectURL(url);
+        return parserWorker;
+      } catch {
+        parserWorkerFailed = true;
+        return null;
+      }
+    }
+
+    function parseGCodeAsync(gcodeText) {
+      const worker = getParserWorker();
+      if (!worker) {
+        return Promise.resolve(parseOrcaGCodeCore(gcodeText));
+      }
+      return new Promise((resolve, reject) => {
+        const id = ++parseReqSeq;
+        const onMsg = (e) => {
+          if (!e.data || e.data.id !== id) return;
+          worker.removeEventListener('message', onMsg);
+          worker.removeEventListener('error', onErr);
+          if (e.data.ok) resolve(e.data.result);
+          else reject(new Error(e.data.error || 'Worker parse failed'));
+        };
+        const onErr = () => {
+          worker.removeEventListener('message', onMsg);
+          worker.removeEventListener('error', onErr);
+          parserWorkerFailed = true;
+          try { worker.terminate(); } catch {}
+          parserWorker = null;
+          try {
+            resolve(parseOrcaGCodeCore(gcodeText));
+          } catch (err) {
+            reject(err);
+          }
+        };
+        worker.addEventListener('message', onMsg);
+        worker.addEventListener('error', onErr);
+        worker.postMessage({ id, gcode: gcodeText });
+      });
+    }
+
+    // =========================================================================
+    // 3. Minimal Z-Up 3D Math (Column-Major Mat4 for WebGL2)
+    // =========================================================================
+    function mat4Perspective(fovyRad, aspect, near, far) {
+      const f = 1.0 / Math.tan(fovyRad * 0.5);
+      const nf = 1.0 / (near - far);
+      const out = new Float32Array(16);
+      out[0] = f / aspect;
+      out[5] = f;
+      out[10] = (far + near) * nf;
+      out[11] = -1.0;
+      out[14] = 2.0 * far * near * nf;
+      return out;
+    }
+
+    function mat4LookAt(eye, target, up) {
+      let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+      let zLen = Math.hypot(zx, zy, zz) || 1;
+      zx /= zLen; zy /= zLen; zz /= zLen;
+
+      let xx = up[1] * zz - up[2] * zy;
+      let xy = up[2] * zx - up[0] * zz;
+      let xz = up[0] * zy - up[1] * zx;
+      let xLen = Math.hypot(xx, xy, xz) || 1;
+      xx /= xLen; xy /= xLen; xz /= xLen;
+
+      const yx = zy * xz - zz * xy;
+      const yy = zz * xx - zx * xz;
+      const yz = zx * xy - zy * xx;
+
+      const out = new Float32Array(16);
+      out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;
+      out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;
+      out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;
+      out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+      out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+      out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+      out[15] = 1;
+      return out;
+    }
+
+    function mat4Multiply(a, b) {
+      const out = new Float32Array(16);
+      for (let c = 0; c < 4; c++) {
+        const b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];
+        out[c * 4]     = a[0] * b0 + a[4] * b1 + a[8]  * b2 + a[12] * b3;
+        out[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9]  * b2 + a[13] * b3;
+        out[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;
+        out[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;
+      }
+      return out;
+    }
+
+    // =========================================================================
+    // 4. WebGL2 Self-Contained Instanced Bead Engine (O(1) Layer/Move Scrubbing)
+    // =========================================================================
     const canvas = document.getElementById('gcode-canvas');
     const viewport = document.getElementById('viewport');
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x0f172a, 1);
+    const hudEl = document.getElementById('hud');
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0f172a);
+    let gl = null;
+    let glLost = false;
+    let beadProg = null;
+    let lineProg = null;
 
-    const camera = new THREE.PerspectiveCamera(42, 1, 0.2, 4000);
-    camera.up.set(0, 0, 1);
+    // GPU Resources
+    let beadVao = null;
+    let beadTemplateVbo = null;
+    let beadTemplateIbo = null;
+    let segInstanceVbo = null;
 
-    const controls = new OrbitControls(camera, canvas);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-    controls.rotateSpeed = 0.75;
+    let bedVao = null;
+    let bedVbo = null;
+    let bedVertCount = 0;
 
-    // Three-point studio lighting so individual rounded filament beads catch crisp layer grooves
-    const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.85);
-    scene.add(hemiLight);
+    let travelVao = null;
+    let travelVbo = null;
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
-    keyLight.position.set(160, -180, 260);
-    scene.add(keyLight);
+    let pauseTriVao = null;
+    let pauseTriVbo = null;
+    let pauseTriVertCount = 0;
+    let pauseLineVao = null;
+    let pauseLineVbo = null;
+    let pauseLineVertCount = 0;
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.55);
-    rimLight.position.set(-180, 200, 140);
-    scene.add(rimLight);
+    let nozzleVao = null;
+    let nozzleVbo = null;
+    let nozzleVertCount = 0;
 
-    const bedGroup = new THREE.Group();
-    scene.add(bedGroup);
+    const BEAD_VS = `#version 300 es
+precision highp float;
 
-    function buildBedGrid(widthMm, depthMm) {
-      bedGroup.clear();
-      const size = Math.max(widthMm, depthMm, 180);
-      const divisions = Math.round(size / 10);
-      const grid = new THREE.GridHelper(size, divisions, 0x334155, 0x1e293b);
-      grid.rotation.x = Math.PI / 2;
-      grid.position.set(widthMm / 2, depthMm / 2, -0.05);
-      bedGroup.add(grid);
+layout(location = 0) in float aEnd;
+layout(location = 1) in float aSide;
+layout(location = 2) in float aZProfile;
+layout(location = 3) in float aNormSide;
+layout(location = 4) in float aNormZ;
 
-      // Crisp bed border rectangle
-      const borderPts = [
-        new THREE.Vector3(0, 0, 0),
-        new THREE.Vector3(widthMm, 0, 0),
-        new THREE.Vector3(widthMm, depthMm, 0),
-        new THREE.Vector3(0, depthMm, 0),
-        new THREE.Vector3(0, 0, 0),
-      ];
-      const borderGeo = new THREE.BufferGeometry().setFromPoints(borderPts);
-      bedGroup.add(new THREE.Line(borderGeo, new THREE.LineBasicMaterial({ color: 0x475569 })));
+layout(location = 5) in vec4 iP1;   // x1, y1, z1, width
+layout(location = 6) in vec4 iP2;   // x2, y2, z2, height
+layout(location = 7) in vec4 iMeta; // speed, flow, layerIndex, feat + tool*32
+
+uniform mat4 uViewProj;
+uniform float uBeadScale;
+uniform float uActiveLayer;
+uniform float uDimLower;
+uniform int uColorMode;
+uniform int uFeatureMask;
+uniform float uSpeedMin;
+uniform float uSpeedMax;
+uniform float uFlowMin;
+uniform float uFlowMax;
+uniform vec3 uFeatureColors[11];
+uniform vec3 uToolColors[8];
+
+out vec3 vNormal;
+out vec3 vColor;
+out vec3 vWorldPos;
+
+vec3 slicerRamp(float t) {
+  float x = clamp(t, 0.0, 1.0) * 4.0;
+  vec3 c0 = vec3(0.145, 0.388, 0.922); // #2563eb
+  vec3 c1 = vec3(0.024, 0.714, 0.831); // #06b6d4
+  vec3 c2 = vec3(0.133, 0.773, 0.369); // #22c55e
+  vec3 c3 = vec3(0.918, 0.702, 0.031); // #eab308
+  vec3 c4 = vec3(0.937, 0.267, 0.267); // #ef4444
+  if (x < 1.0) return mix(c0, c1, x);
+  if (x < 2.0) return mix(c1, c2, x - 1.0);
+  if (x < 3.0) return mix(c2, c3, x - 2.0);
+  return mix(c3, c4, x - 3.0);
+}
+
+void main() {
+  int packed = int(iMeta.w + 0.5);
+  int featId = packed & 31;
+  int toolId = (packed >> 5) & 31;
+
+  vec2 dxy = iP2.xy - iP1.xy;
+  float segLen = length(dxy);
+
+  if (segLen < 1e-5 || ((uFeatureMask >> featId) & 1) == 0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vNormal = vec3(0.0, 0.0, 1.0);
+    vColor = vec3(0.0);
+    vWorldPos = vec3(0.0);
+    return;
+  }
+
+  vec2 perp = vec2(-dxy.y, dxy.x) / segLen;
+  float hw = 0.5 * iP1.w * uBeadScale;
+  float h = iP2.w * min(uBeadScale, 1.15);
+
+  vec3 basePos = mix(iP1.xyz, iP2.xyz, aEnd);
+  vec3 worldPos = basePos + vec3(perp * (aSide * hw), aZProfile * h);
+  vec3 worldNormal = normalize(vec3(perp * aNormSide, aNormZ));
+
+  vec3 col;
+  if (uColorMode == 1) {
+    float t = (iMeta.x - uSpeedMin) / max(uSpeedMax - uSpeedMin, 0.001);
+    col = slicerRamp(t);
+  } else if (uColorMode == 2) {
+    float t = (iMeta.y - uFlowMin) / max(uFlowMax - uFlowMin, 0.001);
+    col = slicerRamp(t);
+  } else if (uColorMode == 3) {
+    col = uToolColors[toolId & 7];
+  } else {
+    col = uFeatureColors[clamp(featId, 0, 10)];
+  }
+
+  if (uDimLower > 0.5) {
+    if (iMeta.z < uActiveLayer - 0.5) {
+      col *= 0.42;
+    } else if (abs(iMeta.z - uActiveLayer) < 0.5) {
+      col = min(vec3(1.0), col * 1.12 + vec3(0.04));
+    }
+  }
+
+  vWorldPos = worldPos;
+  vNormal = worldNormal;
+  vColor = col;
+  gl_Position = uViewProj * vec4(worldPos, 1.0);
+}
+`;
+
+    const BEAD_FS = `#version 300 es
+precision highp float;
+
+in vec3 vNormal;
+in vec3 vColor;
+in vec3 vWorldPos;
+
+uniform vec3 uCamPos;
+
+out vec4 outColor;
+
+void main() {
+  vec3 N = normalize(vNormal);
+  if (!gl_FrontFacing) N = -N;
+
+  vec3 V = normalize(uCamPos - vWorldPos);
+  vec3 L1 = normalize(vec3(0.45, -0.55, 0.72));
+  vec3 L2 = normalize(vec3(-0.55, 0.60, 0.45));
+
+  float hemi = 0.5 + 0.5 * N.z;
+  vec3 ambient = mix(vec3(0.22, 0.27, 0.36), vec3(0.95, 0.97, 1.0), hemi) * 0.54;
+  float diff1 = max(dot(N, L1), 0.0) * 0.62;
+  float diff2 = max(dot(N, L2), 0.0) * 0.28;
+
+  vec3 H = normalize(L1 + V);
+  float spec = pow(max(dot(N, H), 0.0), 28.0) * 0.14;
+
+  vec3 lit = vColor * (ambient + vec3(diff1) + vec3(0.60, 0.78, 1.0) * diff2) + vec3(spec);
+  outColor = vec4(lit, 1.0);
+}
+`;
+
+    const LINE_VS = `#version 300 es
+precision highp float;
+
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aColor;
+
+uniform mat4 uViewProj;
+uniform float uUseUniformColor;
+uniform vec4 uColor;
+
+out vec4 vColor;
+
+void main() {
+  vColor = (uUseUniformColor > 0.5) ? uColor : aColor;
+  gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+`;
+
+    const LINE_FS = `#version 300 es
+precision highp float;
+
+in vec4 vColor;
+out vec4 outColor;
+
+void main() {
+  outColor = vColor;
+}
+`;
+
+    function compileShader(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        const log = gl.getShaderInfoLog(sh) || 'Shader compile error';
+        gl.deleteShader(sh);
+        throw new Error(log);
+      }
+      return sh;
     }
 
-    let extrusionMesh = null;
-    let travelLines = null;
+    function createProgram(vsSrc, fsSrc) {
+      const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+      const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        const log = gl.getProgramInfoLog(prog) || 'Program link error';
+        gl.deleteProgram(prog);
+        throw new Error(log);
+      }
+      return prog;
+    }
+
+    function initGL() {
+      gl = canvas.getContext('webgl2', {
+        antialias: true,
+        alpha: false,
+        powerPreference: 'high-performance',
+      });
+      if (!gl) {
+        showOverlay('WebGL2 Unavailable', 'Your browser or GPU driver does not support WebGL2. You can still download the .3mf or open it in OrcaSlicer.', []);
+        return false;
+      }
+
+      beadProg = createProgram(BEAD_VS, BEAD_FS);
+      lineProg = createProgram(LINE_VS, LINE_FS);
+
+      // Build static 8-vertex beveled bead template (exact unit-length normals: 0.96^2 + 0.28^2 = 1.0)
+      const SIDE_N = 0.96;
+      const SIDE_Z = 0.28;
+      // Columns: [aEnd, aSide, aZProfile, aNormSide, aNormZ]
+      const tplVerts = new Float32Array([
+        // Start ring (0..3)
+        0,  0,  0.0,  0.0,    1.0,  // 0: top
+        0,  1, -0.5,  SIDE_N, SIDE_Z, // 1: +perp side
+        0,  0, -1.0,  0.0,   -1.0,  // 2: bottom
+        0, -1, -0.5, -SIDE_N, SIDE_Z, // 3: -perp side
+        // End ring (4..7)
+        1,  0,  0.0,  0.0,    1.0,  // 4: top
+        1,  1, -0.5,  SIDE_N, SIDE_Z, // 5: +perp side
+        1,  0, -1.0,  0.0,   -1.0,  // 6: bottom
+        1, -1, -0.5, -SIDE_N, SIDE_Z, // 7: -perp side
+      ]);
+
+      // 4 outward-facing quads = 8 triangles = 24 indices
+      const tplIndices = new Uint16Array([
+        0, 4, 5,  0, 5, 1,
+        1, 5, 6,  1, 6, 2,
+        2, 6, 7,  2, 7, 3,
+        3, 7, 4,  3, 4, 0,
+      ]);
+
+      beadVao = gl.createVertexArray();
+      gl.bindVertexArray(beadVao);
+
+      beadTemplateVbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, beadTemplateVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, tplVerts, gl.STATIC_DRAW);
+      for (let loc = 0; loc < 5; loc++) {
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 1, gl.FLOAT, false, 20, loc * 4);
+        gl.vertexAttribDivisor(loc, 0);
+      }
+
+      beadTemplateIbo = gl.createBuffer();
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, beadTemplateIbo);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, tplIndices, gl.STATIC_DRAW);
+
+      segInstanceVbo = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, segInstanceVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, 48, gl.STATIC_DRAW);
+      for (let k = 0; k < 3; k++) {
+        const loc = 5 + k;
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 4, gl.FLOAT, false, 48, k * 16);
+        gl.vertexAttribDivisor(loc, 1);
+      }
+
+      gl.bindVertexArray(null);
+
+      // Set static palette uniforms once
+      gl.useProgram(beadProg);
+      const featFlat = new Float32Array(FEATURE_PALETTE.length * 3);
+      for (let i = 0; i < FEATURE_PALETTE.length; i++) {
+        featFlat.set(FEATURE_PALETTE[i].rgb, i * 3);
+      }
+      gl.uniform3fv(gl.getUniformLocation(beadProg, 'uFeatureColors'), featFlat);
+
+      const toolFlat = new Float32Array(TOOL_PALETTE.length * 3);
+      for (let i = 0; i < TOOL_PALETTE.length; i++) {
+        toolFlat.set(TOOL_PALETTE[i].rgb, i * 3);
+      }
+      gl.uniform3fv(gl.getUniformLocation(beadProg, 'uToolColors'), toolFlat);
+
+      // Travel VAO
+      travelVao = gl.createVertexArray();
+      travelVbo = gl.createBuffer();
+      gl.bindVertexArray(travelVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, travelVbo);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+      gl.disableVertexAttribArray(1);
+      gl.bindVertexArray(null);
+
+      // Nozzle marker VAO
+      nozzleVao = gl.createVertexArray();
+      nozzleVbo = gl.createBuffer();
+      gl.bindVertexArray(nozzleVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, nozzleVbo);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+      gl.bindVertexArray(null);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.clearColor(0.059, 0.090, 0.165, 1.0); // #0f172a
+
+      return true;
+    }
+
+    function createColoredOverlayVao(vertsFloat32) {
+      const vao = gl.createVertexArray();
+      const vbo = gl.createBuffer();
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, vertsFloat32, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+      gl.bindVertexArray(null);
+      return { vao, vbo, count: vertsFloat32.length / 7 };
+    }
+
+    function uploadBedGrid(widthMm, depthMm) {
+      if (!gl || glLost) return;
+      if (bedVao) gl.deleteVertexArray(bedVao);
+      if (bedVbo) gl.deleteBuffer(bedVbo);
+
+      const verts = [];
+      const pushLine = (x1, y1, z1, x2, y2, z2, r, g, b, a) => {
+        verts.push(x1, y1, z1, r, g, b, a, x2, y2, z2, r, g, b, a);
+      };
+
+      const step = 10;
+      for (let gx = 0; gx <= widthMm + 0.01; gx += step) {
+        const major = (Math.round(gx) % 50 === 0);
+        const c = major ? [0.24, 0.31, 0.42, 0.9] : [0.13, 0.19, 0.29, 0.85];
+        pushLine(gx, 0, -0.05, gx, depthMm, -0.05, c[0], c[1], c[2], c[3]);
+      }
+      for (let gy = 0; gy <= depthMm + 0.01; gy += step) {
+        const major = (Math.round(gy) % 50 === 0);
+        const c = major ? [0.24, 0.31, 0.42, 0.9] : [0.13, 0.19, 0.29, 0.85];
+        pushLine(0, gy, -0.05, widthMm, gy, -0.05, c[0], c[1], c[2], c[3]);
+      }
+
+      // Crisp bed border
+      const br = [0.35, 0.44, 0.56, 1.0];
+      pushLine(0, 0, 0, widthMm, 0, 0, br[0], br[1], br[2], br[3]);
+      pushLine(widthMm, 0, 0, widthMm, depthMm, 0, br[0], br[1], br[2], br[3]);
+      pushLine(widthMm, depthMm, 0, 0, depthMm, 0, br[0], br[1], br[2], br[3]);
+      pushLine(0, depthMm, 0, 0, 0, 0, br[0], br[1], br[2], br[3]);
+
+      // Origin X (red) and Y (green) axis arrows
+      const axisLen = Math.min(24, widthMm * 0.15, depthMm * 0.15);
+      pushLine(0, 0, 0.06, axisLen, 0, 0.06, 0.94, 0.27, 0.27, 0.95);
+      pushLine(0, 0, 0.06, 0, axisLen, 0.06, 0.13, 0.77, 0.37, 0.95);
+
+      const built = createColoredOverlayVao(new Float32Array(verts));
+      bedVao = built.vao;
+      bedVbo = built.vbo;
+      bedVertCount = built.count;
+    }
+
+    function uploadParsedBuffers(data) {
+      if (!gl || glLost || !data) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, segInstanceVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, data.segBuf.byteLength > 0 ? data.segBuf : new Float32Array(12), gl.STATIC_DRAW);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, travelVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, data.travelBuf.byteLength > 0 ? data.travelBuf : new Float32Array(6), gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    }
+
+    function rebuildPauseOverlay() {
+      if (!gl || glLost) return;
+      if (pauseTriVao) { gl.deleteVertexArray(pauseTriVao); pauseTriVao = null; }
+      if (pauseTriVbo) { gl.deleteBuffer(pauseTriVbo); pauseTriVbo = null; }
+      if (pauseLineVao) { gl.deleteVertexArray(pauseLineVao); pauseLineVao = null; }
+      if (pauseLineVbo) { gl.deleteBuffer(pauseLineVbo); pauseLineVbo = null; }
+      pauseTriVertCount = 0;
+      pauseLineVertCount = 0;
+
+      if (!parsedData || !mergedPauses.length) return;
+      const b = parsedData.bounds;
+      const pad = 4.0;
+      const x0 = b.minX - pad, x1 = b.maxX + pad;
+      const y0 = b.minY - pad, y1 = b.maxY + pad;
+      const ringW = Math.max(1.8, Math.min(4.0, Math.max(x1 - x0, y1 - y0) * 0.03));
+
+      const triVerts = [];
+      const lineVerts = [];
+
+      const pushQuad = (ax, ay, bx, by, cx, cy, dx, dy, z, r, g, bl, a) => {
+        triVerts.push(
+          ax, ay, z, r, g, bl, a,
+          bx, by, z, r, g, bl, a,
+          cx, cy, z, r, g, bl, a,
+          ax, ay, z, r, g, bl, a,
+          cx, cy, z, r, g, bl, a,
+          dx, dy, z, r, g, bl, a
+        );
+      };
+      const pushLine = (ax, ay, bx, by, z, r, g, bl, a) => {
+        lineVerts.push(ax, ay, z, r, g, bl, a, bx, by, z, r, g, bl, a);
+      };
+
+      for (const p of mergedPauses) {
+        const z = Number(p.z);
+        if (!Number.isFinite(z)) continue;
+        // Translucent amber horizontal ring around print footprint
+        const r = 0.96, g = 0.62, bl = 0.04, a = 0.24;
+        pushQuad(x0, y0, x1, y0, x1, y0 + ringW, x0, y0 + ringW, z, r, g, bl, a);
+        pushQuad(x0, y1 - ringW, x1, y1 - ringW, x1, y1, x0, y1, z, r, g, bl, a);
+        pushQuad(x0, y0 + ringW, x0 + ringW, y0 + ringW, x0 + ringW, y1 - ringW, x0, y1 - ringW, z, r, g, bl, a);
+        pushQuad(x1 - ringW, y0 + ringW, x1, y0 + ringW, x1, y1 - ringW, x1 - ringW, y1 - ringW, z, r, g, bl, a);
+
+        // Crisp bright amber outer perimeter line
+        const lr = 0.98, lg = 0.75, lb = 0.14, la = 0.95;
+        pushLine(x0, y0, x1, y0, z + 0.02, lr, lg, lb, la);
+        pushLine(x1, y0, x1, y1, z + 0.02, lr, lg, lb, la);
+        pushLine(x1, y1, x0, y1, z + 0.02, lr, lg, lb, la);
+        pushLine(x0, y1, x0, y0, z + 0.02, lr, lg, lb, la);
+      }
+
+      if (triVerts.length > 0) {
+        const built = createColoredOverlayVao(new Float32Array(triVerts));
+        pauseTriVao = built.vao;
+        pauseTriVbo = built.vbo;
+        pauseTriVertCount = built.count;
+      }
+      if (lineVerts.length > 0) {
+        const built = createColoredOverlayVao(new Float32Array(lineVerts));
+        pauseLineVao = built.vao;
+        pauseLineVbo = built.vbo;
+        pauseLineVertCount = built.count;
+      }
+    }
+
+    function updateNozzleMarker(x, y, z) {
+      if (!gl || glLost || !nozzleVbo) return;
+      const r = 1.6;
+      const h = 7.0;
+      const verts = new Float32Array([
+        // Glowing white/orange crosshair at bead tip
+        x - r, y, z + 0.05,  1.0, 0.95, 0.85, 1.0,
+        x + r, y, z + 0.05,  1.0, 0.95, 0.85, 1.0,
+        x, y - r, z + 0.05,  1.0, 0.95, 0.85, 1.0,
+        x, y + r, z + 0.05,  1.0, 0.95, 0.85, 1.0,
+        // Vertical nozzle pin rising above tip
+        x, y, z + 0.05,      1.0, 0.45, 0.08, 1.0,
+        x, y, z + h,         1.0, 0.80, 0.30, 0.95,
+        // Small cone ribs near tip
+        x - r * 0.7, y, z + h * 0.45, 1.0, 0.55, 0.12, 0.9,
+        x, y, z + 0.05,               1.0, 0.95, 0.85, 1.0,
+        x + r * 0.7, y, z + h * 0.45, 1.0, 0.55, 0.12, 0.9,
+        x, y, z + 0.05,               1.0, 0.95, 0.85, 1.0,
+        x, y - r * 0.7, z + h * 0.45, 1.0, 0.55, 0.12, 0.9,
+        x, y, z + 0.05,               1.0, 0.95, 0.85, 1.0,
+        x, y + r * 0.7, z + h * 0.45, 1.0, 0.55, 0.12, 0.9,
+        x, y, z + 0.05,               1.0, 0.95, 0.85, 1.0,
+      ]);
+      gl.bindBuffer(gl.ARRAY_BUFFER, nozzleVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, verts, gl.DYNAMIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      nozzleVertCount = verts.length / 7;
+    }
+
+    // =========================================================================
+    // 5. Viewer State & On-Demand Render Loop
+    // =========================================================================
+    const cameraState = {
+      target: [90, 90, 15],
+      azimuth: -0.85,
+      elevation: 0.58,
+      distance: 220,
+    };
+
+    let currentJob = null;
+    let activePlateId = 1;
     let parsedData = null;
-    const enabledFeatures = new Set(FEATURE_PALETTE.map((f) => f.id));
+    let mergedPauses = [];
+    let bedWidth = 250;
+    let bedDepth = 250;
+    let fetchPlateSeq = 0;
+
+    let minLayer = 1;
+    let maxLayer = 1;
+    let moveLimit = 0;
+    let beadScale = 1.10;
+    let dimLower = true;
+    let singleLayerOnly = false;
+    let showTravel = false;
+    let colorMode = 0; // 0=Feature, 1=Speed, 2=Flow, 3=Extruder
+    let featureMask = (1 << FEATURE_PALETTE.length) - 1;
+
+    let renderPending = false;
+
+    function scheduleRender() {
+      if (renderPending || glLost || !gl) return;
+      renderPending = true;
+      requestAnimationFrame(() => {
+        renderPending = false;
+        renderFrame();
+      });
+    }
+
+    function getEyePosition() {
+      const cosE = Math.cos(cameraState.elevation);
+      return [
+        cameraState.target[0] + cameraState.distance * cosE * Math.cos(cameraState.azimuth),
+        cameraState.target[1] + cameraState.distance * cosE * Math.sin(cameraState.azimuth),
+        cameraState.target[2] + cameraState.distance * Math.sin(cameraState.elevation),
+      ];
+    }
 
     function fitCamera(viewMode = 'iso') {
-      if (!parsedData) return;
-      const b = parsedData.bounds;
-      const cx = (b.minX + b.maxX) / 2;
-      const cy = (b.minY + b.maxY) / 2;
-      const cz = (b.minZ + b.maxZ) / 2;
-      const span = Math.max(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ, 20);
-      const dist = span * 1.55;
+      let cx = bedWidth * 0.5, cy = bedDepth * 0.5, cz = 10, span = Math.max(bedWidth, bedDepth) * 0.55;
+      if (parsedData && parsedData.totalSegs > 0) {
+        const b = parsedData.bounds;
+        cx = (b.minX + b.maxX) * 0.5;
+        cy = (b.minY + b.maxY) * 0.5;
+        cz = (b.minZ + b.maxZ) * 0.5;
+        span = Math.max(b.maxX - b.minX, b.maxY - b.minY, b.maxZ - b.minZ, 18);
+      }
+      cameraState.target = [cx, cy, cz];
+      cameraState.distance = Math.max(25, span * 1.65);
 
-      controls.target.set(cx, cy, cz);
       if (viewMode === 'top') {
-        camera.position.set(cx, cy - 0.01, cz + dist * 1.15);
+        cameraState.azimuth = -Math.PI * 0.5;
+        cameraState.elevation = 1.54;
+        cameraState.distance = Math.max(25, span * 1.5);
+      } else if (viewMode === 'front') {
+        cameraState.azimuth = -Math.PI * 0.5;
+        cameraState.elevation = 0.08;
       } else {
-        camera.position.set(cx + dist * 0.72, cy - dist * 0.82, cz + dist * 0.72);
+        cameraState.azimuth = -0.85;
+        cameraState.elevation = 0.58;
       }
-      camera.lookAt(cx, cy, cz);
-      controls.update();
-    }
-
-    function rebuildToolpathGeometry(startLayer, endLayer, beadScale, dimLower, showTravel) {
-      if (!parsedData) return;
-
-      if (extrusionMesh) {
-        scene.remove(extrusionMesh);
-        extrusionMesh.geometry.dispose();
-        extrusionMesh.material.dispose();
-        extrusionMesh = null;
-      }
-      if (travelLines) {
-        scene.remove(travelLines);
-        travelLines.geometry.dispose();
-        travelLines.material.dispose();
-        travelLines = null;
-      }
-
-      const layers = parsedData.layers;
-      const sIdx = Math.max(0, startLayer - 1);
-      const eIdx = Math.min(layers.length - 1, endLayer - 1);
-
-      // Count visible segments first so we allocate exact Float32Arrays in one pass
-      let totalSegs = 0;
-      let totalTravelFloats = 0;
-      for (let li = sIdx; li <= eIdx; li++) {
-        const exts = layers[li].extrusions;
-        for (let j = 0; j < exts.length; j++) {
-          if (enabledFeatures.has(exts[j].feat)) totalSegs++;
-        }
-        if (showTravel) totalTravelFloats += layers[li].travels.length;
-      }
-
-      // 8 vertices & 8 triangles (24 indices) per 3D beveled filament bead segment
-      // Beveled cross-section normals point +/-0.707 sideways and +/-0.707 Z, giving razor-sharp layer lines
-      const positions = new Float32Array(totalSegs * 8 * 3);
-      const normals = new Float32Array(totalSegs * 8 * 3);
-      const colors = new Float32Array(totalSegs * 8 * 3);
-      const indices = new Uint32Array(totalSegs * 24);
-
-      let vCursor = 0;
-      let iCursor = 0;
-      const INV_SQRT2 = 0.70710678;
-
-      for (let li = sIdx; li <= eIdx; li++) {
-        const isActiveTop = (li === eIdx);
-        const dimFactor = (dimLower && !isActiveTop && eIdx > sIdx) ? 0.48 : 1.0;
-        const exts = layers[li].extrusions;
-
-        for (let j = 0; j < exts.length; j++) {
-          const seg = exts[j];
-          if (!enabledFeatures.has(seg.feat)) continue;
-
-          const dx = seg.x2 - seg.x1;
-          const dy = seg.y2 - seg.y1;
-          const len = Math.hypot(dx, dy);
-          if (len < 1e-5) continue;
-
-          // Perpendicular unit vector in XY
-          const px = -dy / len;
-          const py = dx / len;
-
-          const hw = (seg.w * beadScale) * 0.5;
-          const hh = (seg.h * Math.min(beadScale, 1.15)) * 0.5;
-          const zMid1 = seg.z1 - hh;
-          const zMid2 = seg.z2 - hh;
-
-          const pal = PALETTE_BY_ID[seg.feat] || PALETTE_BY_ID.other;
-          let r = pal.color.r * dimFactor;
-          let g = pal.color.g * dimFactor;
-          let b = pal.color.b * dimFactor;
-          if (isActiveTop && dimLower && eIdx > sIdx) {
-            // Subtle brightness boost on the active top slice layer
-            r = Math.min(1, r * 1.15 + 0.06);
-            g = Math.min(1, g * 1.15 + 0.06);
-            b = Math.min(1, b * 1.15 + 0.06);
-          }
-
-          const baseV = vCursor;
-          // 4 cross-section points around centerline: Top, Right, Bottom, Left (diamond/oval filament bead)
-          // At start (0..3) and end (4..7)
-          const pts = [
-            // Start ring
-            seg.x1,            seg.y1,            zMid1 + hh,   0, 0, 1,
-            seg.x1 + px * hw,  seg.y1 + py * hw,  zMid1,        px * INV_SQRT2, py * INV_SQRT2, 0.25,
-            seg.x1,            seg.y1,            zMid1 - hh,   0, 0, -1,
-            seg.x1 - px * hw,  seg.y1 - py * hw,  zMid1,       -px * INV_SQRT2, -py * INV_SQRT2, 0.25,
-            // End ring
-            seg.x2,            seg.y2,            zMid2 + hh,   0, 0, 1,
-            seg.x2 + px * hw,  seg.y2 + py * hw,  zMid2,        px * INV_SQRT2, py * INV_SQRT2, 0.25,
-            seg.x2,            seg.y2,            zMid2 - hh,   0, 0, -1,
-            seg.x2 - px * hw,  seg.y2 - py * hw,  zMid2,       -px * INV_SQRT2, -py * INV_SQRT2, 0.25,
-          ];
-
-          for (let k = 0; k < 8; k++) {
-            const pOff = k * 6;
-            const outOff = (baseV + k) * 3;
-            positions[outOff]     = pts[pOff];
-            positions[outOff + 1] = pts[pOff + 1];
-            positions[outOff + 2] = pts[pOff + 2];
-            normals[outOff]       = pts[pOff + 3];
-            normals[outOff + 1]   = pts[pOff + 4];
-            normals[outOff + 2]   = pts[pOff + 5];
-            colors[outOff]        = r;
-            colors[outOff + 1]    = g;
-            colors[outOff + 2]    = b;
-          }
-
-          // 4 quads (8 triangles) connecting start ring (0..3) to end ring (4..7)
-          for (let side = 0; side < 4; side++) {
-            const next = (side + 1) & 3;
-            const a = baseV + side;
-            const c = baseV + next;
-            const d = baseV + 4 + next;
-            const eV = baseV + 4 + side;
-            indices[iCursor++] = a;
-            indices[iCursor++] = eV;
-            indices[iCursor++] = d;
-            indices[iCursor++] = a;
-            indices[iCursor++] = d;
-            indices[iCursor++] = c;
-          }
-
-          vCursor += 8;
-        }
-      }
-
-      if (vCursor > 0) {
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(positions.subarray(0, vCursor * 3), 3));
-        geo.setAttribute('normal', new THREE.BufferAttribute(normals.subarray(0, vCursor * 3), 3));
-        geo.setAttribute('color', new THREE.BufferAttribute(colors.subarray(0, vCursor * 3), 3));
-        geo.setIndex(new THREE.BufferAttribute(indices.subarray(0, iCursor), 1));
-        const mat = new THREE.MeshLambertMaterial({
-          vertexColors: true,
-          side: THREE.DoubleSide,
-        });
-        extrusionMesh = new THREE.Mesh(geo, mat);
-        scene.add(extrusionMesh);
-      }
-
-      if (showTravel && totalTravelFloats > 0) {
-        const tPos = new Float32Array(totalTravelFloats);
-        let tOff = 0;
-        for (let li = sIdx; li <= eIdx; li++) {
-          const arr = layers[li].travels;
-          for (let k = 0; k < arr.length; k++) tPos[tOff++] = arr[k];
-        }
-        const tGeo = new THREE.BufferGeometry();
-        tGeo.setAttribute('position', new THREE.BufferAttribute(tPos, 3));
-        const tMat = new THREE.LineBasicMaterial({
-          color: 0x38bdf8,
-          transparent: true,
-          opacity: 0.32,
-        });
-        travelLines = new THREE.LineSegments(tGeo, tMat);
-        scene.add(travelLines);
-      }
-
-      const activeLayerObj = layers[eIdx];
-      const zLabel = activeLayerObj ? activeLayerObj.z.toFixed(2) : '0.00';
-      document.getElementById('hud').textContent =
-        'Layer ' + (sIdx === eIdx ? (eIdx + 1) : ((sIdx + 1) + '–' + (eIdx + 1))) +
-        ' / ' + layers.length + ' · Z = ' + zLabel + ' mm · ' + totalSegs.toLocaleString() + ' moves';
+      scheduleRender();
     }
 
     function resizeViewport() {
-      const w = Math.max(1, viewport.clientWidth);
-      const h = Math.max(1, viewport.clientHeight);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, Math.floor(viewport.clientWidth * dpr));
+      const h = Math.max(1, Math.floor(viewport.clientHeight * dpr));
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      scheduleRender();
     }
-    window.addEventListener('resize', resizeViewport);
-    resizeViewport();
 
-    function animate() {
-      requestAnimationFrame(animate);
-      controls.update();
-      renderer.render(scene, camera);
-    }
-    animate();
+    function renderFrame() {
+      if (!gl || glLost) return;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    const jobId = location.pathname.split('/').filter(Boolean).pop();
+      const aspect = Math.max(0.1, canvas.width / Math.max(1, canvas.height));
+      const near = Math.max(0.2, cameraState.distance * 0.002);
+      const far = Math.max(3000, cameraState.distance * 15);
+      const proj = mat4Perspective(42 * Math.PI / 180, aspect, near, far);
+      const eye = getEyePosition();
+      const view = mat4LookAt(eye, cameraState.target, [0, 0, 1]);
+      const viewProj = mat4Multiply(proj, view);
 
-    async function loadJob() {
-      const [jobRes, gcodeRes] = await Promise.all([
-        fetch('/api/job/' + jobId),
-        fetch('/api/job/' + jobId + '/gcode'),
-      ]);
-      const job = await jobRes.json();
-      const gcode = await gcodeRes.text();
+      // 1. Opaque build plate grid
+      gl.disable(gl.BLEND);
+      gl.depthMask(true);
+      if (bedVao && bedVertCount > 0) {
+        gl.useProgram(lineProg);
+        gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uViewProj'), false, viewProj);
+        gl.uniform1f(gl.getUniformLocation(lineProg, 'uUseUniformColor'), 0.0);
+        gl.bindVertexArray(bedVao);
+        gl.drawArrays(gl.LINES, 0, bedVertCount);
+      }
 
-      document.getElementById('btn-download-3mf').href = '/api/job/' + encodeURIComponent(job.job_id) + '/3mf';
-      document.getElementById('job-meta').textContent =
-        'Job ' + job.job_id + ' · mid ' + job.microversion_id.slice(0, 10);
-      document.getElementById('stat-time').textContent = job.stats.estimated_time_label;
-      document.getElementById('stat-weight').textContent = job.stats.filament_weight_g + ' g';
-      document.getElementById('stat-layers').textContent = String(job.stats.layer_count);
-      document.getElementById('stat-len').textContent = job.stats.filament_length_m + ' m';
+      if (!parsedData || parsedData.layers.length === 0) {
+        gl.bindVertexArray(null);
+        return;
+      }
 
-      const plateW = (job.build_plate && Number(job.build_plate.width_mm)) || 250;
-      const plateD = (job.build_plate && Number(job.build_plate.depth_mm)) || 250;
-      buildBedGrid(plateW, plateD);
+      const layers = parsedData.layers;
+      const eIdx = Math.max(0, Math.min(layers.length - 1, maxLayer - 1));
+      const sIdx = singleLayerOnly ? eIdx : Math.max(0, Math.min(eIdx, minLayer - 1));
+      const activeLayerObj = layers[eIdx];
+      const clampedMoves = Math.max(0, Math.min(activeLayerObj.segCount, moveLimit));
 
-      const drcBox = document.getElementById('drc-box');
-      drcBox.replaceChildren();
-      if (job.drc && Array.isArray(job.drc.warnings) && job.drc.warnings.length > 0) {
-        for (const w of job.drc.warnings) {
-          const div = document.createElement('div');
-          div.className = 'warn';
-          div.textContent = String(w);
-          drcBox.appendChild(div);
+      const startSeg = layers[sIdx].segStart;
+      const endSeg = activeLayerObj.segStart + clampedMoves;
+      const drawSegCount = Math.max(0, endSeg - startSeg);
+
+      // 2. O(1) GPU Instanced Extrusion Beads
+      if (drawSegCount > 0) {
+        gl.useProgram(beadProg);
+        gl.uniformMatrix4fv(gl.getUniformLocation(beadProg, 'uViewProj'), false, viewProj);
+        gl.uniform3fv(gl.getUniformLocation(beadProg, 'uCamPos'), eye);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uBeadScale'), beadScale);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uActiveLayer'), eIdx + 1);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uDimLower'), (dimLower && eIdx > sIdx) ? 1.0 : 0.0);
+        gl.uniform1i(gl.getUniformLocation(beadProg, 'uColorMode'), colorMode);
+        gl.uniform1i(gl.getUniformLocation(beadProg, 'uFeatureMask'), featureMask);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uSpeedMin'), parsedData.speedRange.min);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uSpeedMax'), parsedData.speedRange.max);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uFlowMin'), parsedData.flowRange.min);
+        gl.uniform1f(gl.getUniformLocation(beadProg, 'uFlowMax'), parsedData.flowRange.max);
+
+        gl.bindVertexArray(beadVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, segInstanceVbo);
+        const byteOffset = startSeg * 48;
+        gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 48, byteOffset);
+        gl.vertexAttribPointer(6, 4, gl.FLOAT, false, 48, byteOffset + 16);
+        gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 48, byteOffset + 32);
+        gl.drawElementsInstanced(gl.TRIANGLES, 24, gl.UNSIGNED_SHORT, 0, drawSegCount);
+      }
+
+      // 3. Translucent Overlays (Travel Moves, Print Pause Rings, Nozzle Marker)
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.depthMask(false);
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uViewProj'), false, viewProj);
+
+      // Travel moves in O(1)
+      if (showTravel) {
+        const tStart = layers[sIdx].travelVertStart;
+        const tEnd = activeLayerObj.travelVertStart + activeLayerObj.travelVertCount;
+        const tCount = Math.max(0, tEnd - tStart);
+        if (tCount > 0) {
+          gl.uniform1f(gl.getUniformLocation(lineProg, 'uUseUniformColor'), 1.0);
+          gl.uniform4f(gl.getUniformLocation(lineProg, 'uColor'), 0.22, 0.74, 0.97, 0.36);
+          gl.bindVertexArray(travelVao);
+          gl.drawArrays(gl.LINES, tStart, tCount);
         }
       }
 
-      const tbody = document.getElementById('parts-body');
-      tbody.replaceChildren();
-      for (const p of job.parts || []) {
-        const tr = document.createElement('tr');
-        const tdName = document.createElement('td');
-        tdName.textContent = String(p.name ?? '');
-        const tdCfg = document.createElement('td');
-        const code = document.createElement('code');
-        code.textContent = Object.entries(p.orca_config || {})
-          .map(([k, v]) => k + '=' + v)
-          .join(', ');
-        tdCfg.appendChild(code);
-        tr.append(tdName, tdCfg);
-        tbody.appendChild(tr);
+      // Print Pause translucent horizontal rings
+      if (pauseTriVao && pauseTriVertCount > 0) {
+        gl.uniform1f(gl.getUniformLocation(lineProg, 'uUseUniformColor'), 0.0);
+        gl.bindVertexArray(pauseTriVao);
+        gl.drawArrays(gl.TRIANGLES, 0, pauseTriVertCount);
+      }
+      if (pauseLineVao && pauseLineVertCount > 0) {
+        gl.uniform1f(gl.getUniformLocation(lineProg, 'uUseUniformColor'), 0.0);
+        gl.bindVertexArray(pauseLineVao);
+        gl.drawArrays(gl.LINES, 0, pauseLineVertCount);
       }
 
-      parsedData = parseOrcaGCode(gcode);
-      const total = Math.max(1, parsedData.layers.length);
+      // Nozzle marker dot when scrubbing within-layer moves (or inspecting single layer)
+      if (drawSegCount > 0 && (clampedMoves < activeLayerObj.segCount || singleLayerOnly)) {
+        const tipSegIdx = endSeg - 1;
+        const off = tipSegIdx * 12;
+        const nx = parsedData.segBuf[off + 4];
+        const ny = parsedData.segBuf[off + 5];
+        const nz = parsedData.segBuf[off + 6];
+        updateNozzleMarker(nx, ny, nz);
+        if (nozzleVertCount > 0) {
+          gl.uniform1f(gl.getUniformLocation(lineProg, 'uUseUniformColor'), 0.0);
+          gl.bindVertexArray(nozzleVao);
+          gl.drawArrays(gl.LINES, 0, nozzleVertCount);
+        }
+      }
 
-      const maxSlider = document.getElementById('max-layer');
-      const minSlider = document.getElementById('min-layer');
-      const scaleSlider = document.getElementById('bead-scale');
-      const dimCheck = document.getElementById('toggle-dim');
-      const singleCheck = document.getElementById('toggle-single');
-      const travelCheck = document.getElementById('toggle-travel');
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+      gl.bindVertexArray(null);
+    }
 
-      maxSlider.max = String(total);
-      maxSlider.value = String(total);
-      minSlider.max = String(total);
-      minSlider.value = '1';
+    // =========================================================================
+    // 6. Smooth Orbit / Pan / Zoom Pointer & Touch Controls
+    // =========================================================================
+    const activePointers = new Map();
+    let dragMode = null; // 'orbit' | 'pan' | 'pinch'
+    let lastX = 0, lastY = 0;
+    let lastPinchDist = 0;
 
-      const rerender = () => {
-        const maxVal = Number(maxSlider.value);
-        const minVal = singleCheck.checked ? maxVal : Math.min(Number(minSlider.value), maxVal);
-        const beadScale = Number(scaleSlider.value);
-        document.getElementById('max-layer-val').textContent = String(maxVal);
-        document.getElementById('min-layer-val').textContent = String(minVal);
-        document.getElementById('bead-scale-val').textContent = beadScale.toFixed(2) + 'x';
-        rebuildToolpathGeometry(minVal, maxVal, beadScale, dimCheck.checked, travelCheck.checked);
-      };
+    function panCamera(dxPx, dyPx) {
+      const h = Math.max(1, viewport.clientHeight);
+      const scale = (2 * cameraState.distance * Math.tan(21 * Math.PI / 180)) / h;
+      const eye = getEyePosition();
+      let fx = cameraState.target[0] - eye[0];
+      let fy = cameraState.target[1] - eye[1];
+      let fz = cameraState.target[2] - eye[2];
+      const fLen = Math.hypot(fx, fy, fz) || 1;
+      fx /= fLen; fy /= fLen; fz /= fLen;
 
-      // Populate interactive feature-type legend
+      // right = normalize(forward x up(0,0,1))
+      let rx = fy, ry = -fx, rz = 0;
+      const rLen = Math.hypot(rx, ry) || 1;
+      rx /= rLen; ry /= rLen;
+
+      // camUp = right x forward
+      const ux = ry * fz - rz * fy;
+      const uy = rz * fx - rx * fz;
+      const uz = rx * fy - ry * fx;
+
+      cameraState.target[0] += (-dxPx * rx + dyPx * ux) * scale;
+      cameraState.target[1] += (-dxPx * ry + dyPx * uy) * scale;
+      cameraState.target[2] += (-dxPx * rz + dyPx * uz) * scale;
+    }
+
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    canvas.addEventListener('pointerdown', (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        dragMode = 'pinch';
+        lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        lastX = (pts[0].x + pts[1].x) * 0.5;
+        lastY = (pts[0].y + pts[1].y) * 0.5;
+      } else if (activePointers.size === 1) {
+        const isPan = (e.button === 1 || e.button === 2 || e.shiftKey);
+        dragMode = isPan ? 'pan' : 'orbit';
+        lastX = e.clientX;
+        lastY = e.clientY;
+      }
+    });
+
+    canvas.addEventListener('pointermove', (e) => {
+      if (!activePointers.has(e.pointerId)) return;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (activePointers.size === 2 && dragMode === 'pinch') {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const mx = (pts[0].x + pts[1].x) * 0.5;
+        const my = (pts[0].y + pts[1].y) * 0.5;
+        if (lastPinchDist > 1 && dist > 1) {
+          cameraState.distance = Math.max(5, Math.min(2500, cameraState.distance * (lastPinchDist / dist)));
+        }
+        panCamera(mx - lastX, my - lastY);
+        lastPinchDist = dist;
+        lastX = mx;
+        lastY = my;
+        scheduleRender();
+        return;
+      }
+
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+
+      if (dragMode === 'orbit') {
+        cameraState.azimuth -= dx * 0.0075;
+        cameraState.elevation = Math.max(-1.54, Math.min(1.54, cameraState.elevation + dy * 0.0075));
+        scheduleRender();
+      } else if (dragMode === 'pan') {
+        panCamera(dx, dy);
+        scheduleRender();
+      }
+    });
+
+    function endPointer(e) {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size === 1) {
+        const pt = Array.from(activePointers.values())[0];
+        dragMode = 'orbit';
+        lastX = pt.x;
+        lastY = pt.y;
+      } else if (activePointers.size === 0) {
+        dragMode = null;
+      }
+    }
+    canvas.addEventListener('pointerup', endPointer);
+    canvas.addEventListener('pointercancel', endPointer);
+
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = Math.pow(1.0014, e.deltaY);
+      cameraState.distance = Math.max(5, Math.min(2500, cameraState.distance * factor));
+      scheduleRender();
+    }, { passive: false });
+
+    canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      glLost = true;
+      showOverlay('WebGL Context Lost', 'The browser reset the GPU context. Waiting for automatic restoration...', []);
+    });
+
+    canvas.addEventListener('webglcontextrestored', () => {
+      glLost = false;
+      if (initGL()) {
+        uploadBedGrid(bedWidth, bedDepth);
+        if (parsedData) {
+          uploadParsedBuffers(parsedData);
+          rebuildPauseOverlay();
+        }
+        hideOverlay();
+        scheduleRender();
+      }
+    });
+
+    window.addEventListener('resize', resizeViewport);
+
+    // =========================================================================
+    // 7. UI Helpers, Legend, Pauses, Multi-Plate & Job Metadata
+    // =========================================================================
+    const errorBannerEl = document.getElementById('error-banner');
+    const infoBannerEl = document.getElementById('info-banner');
+    const overlayEl = document.getElementById('viewport-overlay');
+    const overlayTitleEl = document.getElementById('overlay-title');
+    const overlayBodyEl = document.getElementById('overlay-body');
+    const overlayActionsEl = document.getElementById('overlay-actions');
+
+    const maxSlider = document.getElementById('max-layer');
+    const minSlider = document.getElementById('min-layer');
+    const moveSlider = document.getElementById('move-scrubber');
+    const scaleSlider = document.getElementById('bead-scale');
+    const dimCheck = document.getElementById('toggle-dim');
+    const singleCheck = document.getElementById('toggle-single');
+    const travelCheck = document.getElementById('toggle-travel');
+
+    function showError(msg) {
+      if (!msg) {
+        errorBannerEl.textContent = '';
+        errorBannerEl.classList.add('hidden');
+        return;
+      }
+      errorBannerEl.textContent = msg;
+      errorBannerEl.classList.remove('hidden');
+    }
+
+    function showInfo(msg) {
+      if (!msg) {
+        infoBannerEl.textContent = '';
+        infoBannerEl.classList.add('hidden');
+        return;
+      }
+      infoBannerEl.textContent = msg;
+      infoBannerEl.classList.remove('hidden');
+    }
+
+    function showOverlay(title, body, buttons) {
+      overlayTitleEl.textContent = title;
+      overlayBodyEl.textContent = body;
+      overlayActionsEl.replaceChildren();
+      for (const spec of buttons || []) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        if (spec.primary) b.className = 'primary';
+        b.textContent = spec.label;
+        b.addEventListener('click', spec.onClick);
+        overlayActionsEl.appendChild(b);
+      }
+      overlayEl.classList.remove('hidden');
+    }
+
+    function hideOverlay() {
+      overlayEl.classList.add('hidden');
+    }
+
+    async function parseJsonResponse(res) {
+      const text = await res.text();
+      let data = {};
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = { detail: text || ('HTTP ' + res.status) };
+      }
+      if (!res.ok) {
+        const detail = typeof data.detail === 'string'
+          ? data.detail
+          : (Array.isArray(data.detail) ? data.detail.map((d) => d.msg || JSON.stringify(d)).join('; ') : ('HTTP ' + res.status));
+        throw new Error(detail);
+      }
+      return data;
+    }
+
+    function isTruthyFlag(v) {
+      return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
+    }
+
+    function makePill(text, tone = '') {
+      const s = document.createElement('span');
+      s.className = 'pill' + (tone ? ' ' + tone : '');
+      s.textContent = text;
+      return s;
+    }
+
+    function updateHud() {
+      if (!parsedData || parsedData.layers.length === 0) {
+        hudEl.textContent = currentJob && !currentJob.gcode_path ? 'Unsliced .3mf job' : 'No toolpath loaded';
+        return;
+      }
+      const layers = parsedData.layers;
+      const eIdx = Math.max(0, Math.min(layers.length - 1, maxLayer - 1));
+      const sIdx = singleLayerOnly ? eIdx : Math.max(0, Math.min(eIdx, minLayer - 1));
+      const activeLayerObj = layers[eIdx];
+      const clampedMoves = Math.max(0, Math.min(activeLayerObj.segCount, moveLimit));
+      const totalVisibleSegs = Math.max(0, (activeLayerObj.segStart + clampedMoves) - layers[sIdx].segStart);
+      const platePrefix = getPlateCount(currentJob) > 1 ? ('Plate ' + activePlateId + ' · ') : '';
+      const layerRange = (sIdx === eIdx) ? String(eIdx + 1) : ((sIdx + 1) + '–' + (eIdx + 1));
+
+      let tipDetail = '';
+      if (totalVisibleSegs > 0 && (clampedMoves < activeLayerObj.segCount || singleLayerOnly)) {
+        const tipIdx = activeLayerObj.segStart + clampedMoves - 1;
+        if (tipIdx >= 0) {
+          const off = tipIdx * 12;
+          const spd = parsedData.segBuf[off + 8];
+          const flw = parsedData.segBuf[off + 9];
+          tipDetail = ' · ' + spd.toFixed(0) + ' mm/s · ' + flw.toFixed(1) + ' mm³/s';
+        }
+      }
+
+      hudEl.textContent =
+        platePrefix +
+        'Layer ' + layerRange + ' / ' + layers.length +
+        ' · Z = ' + activeLayerObj.z.toFixed(2) + ' mm' +
+        ' · Move ' + clampedMoves + '/' + activeLayerObj.segCount +
+        tipDetail;
+    }
+
+    function syncControlReadouts(resetMovesToEnd = false) {
+      if (!parsedData || parsedData.layers.length === 0) {
+        maxSlider.disabled = true;
+        minSlider.disabled = true;
+        moveSlider.disabled = true;
+        return;
+      }
+      const total = parsedData.layers.length;
+      maxLayer = Math.max(1, Math.min(total, Number(maxSlider.value) || total));
+      minLayer = singleLayerOnly ? maxLayer : Math.max(1, Math.min(maxLayer, Number(minSlider.value) || 1));
+      maxSlider.value = String(maxLayer);
+      minSlider.value = String(minLayer);
+      maxSlider.disabled = false;
+      minSlider.disabled = singleLayerOnly;
+
+      const activeLayerObj = parsedData.layers[maxLayer - 1];
+      const layerMoves = activeLayerObj ? activeLayerObj.segCount : 0;
+      moveSlider.max = String(layerMoves);
+      if (resetMovesToEnd) {
+        moveLimit = layerMoves;
+        moveSlider.value = String(layerMoves);
+      } else {
+        moveLimit = Math.max(0, Math.min(layerMoves, Number(moveSlider.value)));
+        moveSlider.value = String(moveLimit);
+      }
+      moveSlider.disabled = layerMoves === 0;
+
+      document.getElementById('max-layer-val').textContent = String(maxLayer);
+      document.getElementById('min-layer-val').textContent = String(minLayer);
+      document.getElementById('move-scrubber-val').textContent = moveLimit + ' / ' + layerMoves;
+      document.getElementById('bead-scale-val').textContent = beadScale.toFixed(2) + 'x';
+
+      updateHud();
+      scheduleRender();
+    }
+
+    function renderLegend() {
+      const heading = document.getElementById('legend-heading');
+      const rampBox = document.getElementById('ramp-box');
       const legend = document.getElementById('legend');
       legend.replaceChildren();
+
+      if (!parsedData) {
+        rampBox.classList.add('hidden');
+        const m = document.createElement('div');
+        m.className = 'meta';
+        m.textContent = 'No G-code loaded.';
+        legend.appendChild(m);
+        return;
+      }
+
+      if (colorMode === 1 || colorMode === 2) {
+        const isSpeed = colorMode === 1;
+        heading.textContent = isSpeed ? 'Print Speed (mm/s)' : 'Volumetric Flow (mm³/s)';
+        const range = isSpeed ? parsedData.speedRange : parsedData.flowRange;
+        const unit = isSpeed ? ' mm/s' : ' mm³/s';
+        const digits = isSpeed ? 0 : 1;
+        document.getElementById('ramp-min').textContent = range.min.toFixed(digits) + unit;
+        document.getElementById('ramp-mid').textContent = ((range.min + range.max) * 0.5).toFixed(digits) + unit;
+        document.getElementById('ramp-max').textContent = range.max.toFixed(digits) + unit;
+        rampBox.classList.remove('hidden');
+        legend.classList.add('hidden');
+        return;
+      }
+
+      rampBox.classList.add('hidden');
+      legend.classList.remove('hidden');
+
+      if (colorMode === 3) {
+        heading.textContent = 'Extruder / Tool';
+        let anyTool = false;
+        for (let t = 0; t < parsedData.countsByTool.length; t++) {
+          const count = parsedData.countsByTool[t] || 0;
+          if (count === 0) continue;
+          anyTool = true;
+          const pal = TOOL_PALETTE[t & 7];
+          const row = document.createElement('div');
+          row.className = 'legend-item static';
+          const left = document.createElement('span');
+          left.className = 'legend-left';
+          const sw = document.createElement('span');
+          sw.className = 'swatch';
+          sw.style.background = pal.hex;
+          const nm = document.createElement('span');
+          nm.textContent = 'Extruder ' + (t + 1) + ' (T' + t + ')';
+          left.append(sw, nm);
+          const cnt = document.createElement('span');
+          cnt.className = 'meta';
+          cnt.textContent = count.toLocaleString();
+          row.append(left, cnt);
+          legend.appendChild(row);
+        }
+        if (!anyTool) {
+          const m = document.createElement('div');
+          m.className = 'meta';
+          m.textContent = 'Single extruder (T0)';
+          legend.appendChild(m);
+        }
+        return;
+      }
+
+      // Feature Type mode (interactive toggles in O(1) via uFeatureMask)
+      heading.textContent = 'Feature Types (Click to Toggle)';
       for (const feat of FEATURE_PALETTE) {
         const count = parsedData.countsByFeature[feat.id] || 0;
         if (count === 0) continue;
+
         const label = document.createElement('label');
         label.className = 'legend-item';
 
@@ -831,11 +2382,11 @@
 
         const cb = document.createElement('input');
         cb.type = 'checkbox';
-        cb.checked = true;
+        cb.checked = Boolean((featureMask >> feat.id) & 1);
         cb.addEventListener('change', () => {
-          if (cb.checked) enabledFeatures.add(feat.id);
-          else enabledFeatures.delete(feat.id);
-          rerender();
+          if (cb.checked) featureMask |= (1 << feat.id);
+          else featureMask &= ~(1 << feat.id);
+          scheduleRender();
         });
 
         const sw = document.createElement('span');
@@ -853,54 +2404,620 @@
         label.append(left, countSpan);
         legend.appendChild(label);
       }
-
-      const stepMax = (delta) => {
-        const next = Math.max(1, Math.min(total, Number(maxSlider.value) + delta));
-        maxSlider.value = String(next);
-        rerender();
-      };
-
-      document.getElementById('max-dec').addEventListener('click', () => stepMax(-1));
-      document.getElementById('max-inc').addEventListener('click', () => stepMax(1));
-      maxSlider.addEventListener('input', rerender);
-      minSlider.addEventListener('input', rerender);
-      scaleSlider.addEventListener('input', rerender);
-      dimCheck.addEventListener('change', rerender);
-      singleCheck.addEventListener('change', rerender);
-      travelCheck.addEventListener('change', rerender);
-
-      document.getElementById('btn-fit').addEventListener('click', () => fitCamera('iso'));
-      document.getElementById('btn-iso').addEventListener('click', () => fitCamera('iso'));
-      document.getElementById('btn-top').addEventListener('click', () => fitCamera('top'));
-      window.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowUp') { e.preventDefault(); stepMax(1); }
-        else if (e.key === 'ArrowDown') { e.preventDefault(); stepMax(-1); }
-        else if (e.key === 'r' || e.key === 'R') { fitCamera('iso'); }
-      });
-
-      fitCamera('iso');
-      rerender();
     }
 
-    document.getElementById('btn-open-orca').addEventListener('click', async () => {
-      await fetch('/api/open-orca/' + jobId, { method: 'POST' });
+    function mergePausesForActivePlate() {
+      const merged = [];
+      const layers = parsedData ? parsedData.layers : [];
+
+      function closestLayerForZ(zTarget) {
+        if (!layers.length) return 1;
+        let bestIdx = 1;
+        let bestDiff = Infinity;
+        for (let i = 0; i < layers.length; i++) {
+          const diff = Math.abs(layers[i].z - zTarget);
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i + 1;
+          }
+        }
+        return bestIdx;
+      }
+
+      // 1. Start with G-code detected pauses
+      if (parsedData && Array.isArray(parsedData.gcodePauses)) {
+        for (const gp of parsedData.gcodePauses) {
+          merged.push({
+            layerIndex: gp.layerIndex,
+            z: gp.z,
+            note: gp.note || ('Pause (' + gp.cmd + ')'),
+            source: 'gcode',
+          });
+        }
+      }
+
+      // 2. Merge job.compile_meta.pauses for the active plate
+      const cm = (currentJob && currentJob.compile_meta) || {};
+      if (Array.isArray(cm.pauses)) {
+        for (const mp of cm.pauses) {
+          const pPlate = Number(mp.plate_id ?? mp.plate ?? 1);
+          if (pPlate !== Number(activePlateId)) continue;
+          const zVal = Number(mp.top_z_mm ?? mp.top_z ?? mp.z_mm ?? mp.z);
+          if (!Number.isFinite(zVal)) continue;
+          const noteText = String(mp.note || mp.extra || 'Print pause');
+          const layerIdx = closestLayerForZ(zVal);
+
+          const existing = merged.find(
+            (m) => Math.abs(m.z - zVal) < 0.35 || Math.abs(m.layerIndex - layerIdx) <= 1
+          );
+          if (existing) {
+            existing.note = noteText;
+          } else {
+            merged.push({
+              layerIndex: layerIdx,
+              z: zVal,
+              note: noteText,
+              source: 'meta',
+            });
+          }
+        }
+      }
+
+      merged.sort((a, b) => a.layerIndex - b.layerIndex);
+      mergedPauses = merged;
+      renderPauseChips();
+      rebuildPauseOverlay();
+    }
+
+    function renderPauseChips() {
+      const section = document.getElementById('pauses-section');
+      const chipsEl = document.getElementById('pause-chips');
+      const countEl = document.getElementById('pauses-count');
+      chipsEl.replaceChildren();
+      if (!mergedPauses.length) {
+        section.classList.add('hidden');
+        return;
+      }
+      countEl.textContent = mergedPauses.length + (mergedPauses.length === 1 ? ' pause' : ' pauses');
+      for (const p of mergedPauses) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'pause-chip';
+        btn.title = 'Jump to Layer ' + p.layerIndex + ' (Z=' + p.z.toFixed(2) + ' mm)';
+        btn.textContent = '⏸ L' + p.layerIndex + ' · Z=' + p.z.toFixed(2) + 'mm · ' + p.note;
+        btn.addEventListener('click', () => {
+          if (!parsedData) return;
+          const clamped = Math.max(1, Math.min(parsedData.layers.length, p.layerIndex));
+          maxSlider.value = String(clamped);
+          syncControlReadouts(true);
+        });
+        chipsEl.appendChild(btn);
+      }
+      section.classList.remove('hidden');
+    }
+
+    function getPlateCount(job) {
+      if (!job) return 1;
+      const cm = job.compile_meta || {};
+      const fromMeta = Number(cm.plate_count || (Array.isArray(cm.plates) ? cm.plates.length : 0));
+      let fromGcode = 0;
+      if (job.plates_gcode) {
+        fromGcode = Array.isArray(job.plates_gcode)
+          ? job.plates_gcode.length
+          : Object.keys(job.plates_gcode).length;
+      }
+      return Math.max(1, fromMeta, fromGcode);
+    }
+
+    function getAvailablePlateIds(job) {
+      const ids = new Set();
+      const cm = (job && job.compile_meta) || {};
+      if (Array.isArray(cm.plates)) {
+        for (let i = 0; i < cm.plates.length; i++) {
+          ids.add(Number(cm.plates[i].plate_id ?? cm.plates[i].id ?? (i + 1)));
+        }
+      }
+      if (job && job.plates_gcode) {
+        if (Array.isArray(job.plates_gcode)) {
+          job.plates_gcode.forEach((_, idx) => ids.add(idx + 1));
+        } else {
+          for (const k of Object.keys(job.plates_gcode)) {
+            const n = Number(k);
+            if (Number.isFinite(n) && n >= 1) ids.add(n);
+          }
+        }
+      }
+      const count = getPlateCount(job);
+      for (let i = 1; i <= count; i++) ids.add(i);
+      return Array.from(ids).sort((a, b) => a - b);
+    }
+
+    function renderPlateTabs(job) {
+      const section = document.getElementById('plates-section');
+      const tabsEl = document.getElementById('plate-tabs');
+      tabsEl.replaceChildren();
+      const plateIds = getAvailablePlateIds(job);
+      if (plateIds.length <= 1) {
+        section.classList.add('hidden');
+        return;
+      }
+      for (const pid of plateIds) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'plate-tab' + (pid === activePlateId ? ' active' : '');
+        btn.textContent = 'Plate ' + pid;
+        btn.addEventListener('click', () => {
+          if (pid === activePlateId) return;
+          selectPlate(pid);
+        });
+        tabsEl.appendChild(btn);
+      }
+      section.classList.remove('hidden');
+    }
+
+    function renderStatsAndDrc(job, plateId) {
+      const plateKey = String(plateId);
+      const plateStatsMap = job.plates_stats || job.plate_stats || null;
+      const stats = (plateStatsMap && (plateStatsMap[plateKey] || plateStatsMap[plateId])) || job.stats || null;
+
+      if (stats) {
+        document.getElementById('stat-time').textContent = stats.estimated_time_label || '--';
+        document.getElementById('stat-weight').textContent =
+          stats.filament_weight_g != null ? (stats.filament_weight_g + ' g') : '--';
+        document.getElementById('stat-layers').textContent =
+          stats.layer_count != null ? String(stats.layer_count) : (parsedData ? String(parsedData.layers.length) : '--');
+        document.getElementById('stat-len').textContent =
+          stats.filament_length_m != null ? (stats.filament_length_m + ' m') : '--';
+      } else {
+        document.getElementById('stat-time').textContent = '--';
+        document.getElementById('stat-weight').textContent = '--';
+        document.getElementById('stat-layers').textContent = parsedData ? String(parsedData.layers.length) : '--';
+        document.getElementById('stat-len').textContent = '--';
+      }
+
+      const plateDrcMap = job.plates_drc || job.plate_drc || null;
+      const drc = (plateDrcMap && (plateDrcMap[plateKey] || plateDrcMap[plateId])) || job.drc || null;
+      const drcBox = document.getElementById('drc-box');
+      drcBox.replaceChildren();
+      const warnings = [];
+      if (drc && Array.isArray(drc.warnings)) warnings.push(...drc.warnings);
+      if (job.compile_meta && Array.isArray(job.compile_meta.warnings)) warnings.push(...job.compile_meta.warnings);
+      for (const w of warnings) {
+        const div = document.createElement('div');
+        div.className = 'warn';
+        div.textContent = String(w);
+        drcBox.appendChild(div);
+      }
+    }
+
+    function buildPartOverridePills(cfg) {
+      const frag = document.createDocumentFragment();
+      const subtype = cfg.subtype || 'normal_part';
+      if (subtype !== 'normal_part') {
+        frag.appendChild(makePill(ROLE_LABELS[subtype] || subtype, 'purple'));
+      }
+      if (cfg.orca_support_role) {
+        const role = String(cfg.orca_support_role);
+        frag.appendChild(makePill(ROLE_LABELS[role] || role, 'info'));
+      }
+      if (cfg.plate && String(cfg.plate) !== '1') {
+        frag.appendChild(makePill('Plate ' + cfg.plate, 'accent'));
+      }
+      if (cfg.copies && Number(cfg.copies) > 1) {
+        frag.appendChild(makePill('×' + cfg.copies, 'accent'));
+      }
+      if (isTruthyFlag(cfg.keep_bed_xy)) {
+        frag.appendChild(makePill('Keep XY', 'info'));
+      }
+      if (cfg.extruder) {
+        frag.appendChild(makePill('Ext ' + cfg.extruder, 'ok'));
+      }
+      let hasAny = frag.childNodes.length > 0;
+      for (const [k, v] of Object.entries(cfg)) {
+        if (RESERVED_ROUTING_KEYS.has(k)) continue;
+        if (v === '' || v === null || v === undefined) continue;
+        const chip = document.createElement('span');
+        chip.className = 'kv-chip';
+        chip.textContent = k + '=' + v;
+        frag.appendChild(chip);
+        hasAny = true;
+      }
+      if (!hasAny) {
+        frag.appendChild(makePill('normal_part', 'muted'));
+      }
+      return frag;
+    }
+
+    function renderAssembliesAndExcluded(job) {
+      const container = document.getElementById('assemblies-list');
+      container.replaceChildren();
+      const parts = Array.isArray(job.parts) ? job.parts : [];
+      const cm = job.compile_meta || {};
+      const assemblies = Array.isArray(cm.assemblies) ? cm.assemblies : [];
+
+      const partById = new Map();
+      const unclaimedByName = new Map();
+      parts.forEach((p, idx) => {
+        if (p.part_id) partById.set(String(p.part_id), { part: p, idx });
+        const nk = String(p.name || '');
+        if (!unclaimedByName.has(nk)) unclaimedByName.set(nk, []);
+        unclaimedByName.get(nk).push(idx);
+      });
+
+      const claimed = new Set();
+      const groups = [];
+      for (let i = 0; i < assemblies.length; i++) {
+        const asm = assemblies[i];
+        const members = [];
+        if (Array.isArray(asm.part_ids) && asm.part_ids.length > 0) {
+          for (const pid of asm.part_ids) {
+            const hit = partById.get(String(pid));
+            if (hit && !claimed.has(hit.idx)) {
+              claimed.add(hit.idx);
+              members.push(hit.part);
+            }
+          }
+        } else if (Array.isArray(asm.parts)) {
+          for (const nm of asm.parts) {
+            const q = unclaimedByName.get(String(nm || ''));
+            if (q && q.length) {
+              const idx = q.shift();
+              if (!claimed.has(idx)) {
+                claimed.add(idx);
+                members.push(parts[idx]);
+              }
+            }
+          }
+        }
+        groups.push({
+          name: asm.name || ('Assembly ' + (i + 1)),
+          plateId: asm.plate_id ?? asm.plate ?? 1,
+          copies: Number(asm.copies || 1),
+          extruder: asm.extruder || null,
+          objectOverrides: asm.object_overrides || asm.promoted_overrides || asm.overrides || {},
+          parts: members,
+        });
+      }
+
+      const leftovers = parts.filter((_, idx) => !claimed.has(idx));
+      if (leftovers.length > 0) {
+        groups.push({
+          name: groups.length === 0 ? 'Studio Parts' : 'Other Parts',
+          plateId: 1,
+          copies: 1,
+          extruder: null,
+          objectOverrides: {},
+          parts: leftovers,
+        });
+      }
+
+      const multiPlate = getPlateCount(job) > 1;
+      for (const grp of groups) {
+        if (!grp.parts.length) continue;
+        const block = document.createElement('div');
+        block.className = 'asm-block';
+
+        const head = document.createElement('div');
+        head.className = 'asm-head';
+        const nm = document.createElement('span');
+        nm.textContent = grp.name;
+        head.appendChild(nm);
+
+        const badges = document.createElement('div');
+        badges.className = 'pill-wrap';
+        if (multiPlate || Number(grp.plateId) > 1) badges.appendChild(makePill('Plate ' + grp.plateId, 'accent'));
+        if (grp.copies > 1) badges.appendChild(makePill('×' + grp.copies, 'accent'));
+        if (grp.extruder && String(grp.extruder) !== '1') badges.appendChild(makePill('Ext ' + grp.extruder, 'ok'));
+        head.appendChild(badges);
+        block.appendChild(head);
+
+        const promEntries = Object.entries(grp.objectOverrides || {}).filter(
+          ([k, v]) => !RESERVED_ROUTING_KEYS.has(k) && v !== '' && v !== null && v !== undefined
+        );
+        if (promEntries.length > 0) {
+          const prom = document.createElement('div');
+          prom.className = 'asm-promoted';
+          const lbl = document.createElement('span');
+          lbl.className = 'meta';
+          lbl.textContent = 'Object:';
+          prom.appendChild(lbl);
+          for (const [k, v] of promEntries) {
+            const chip = document.createElement('span');
+            chip.className = 'kv-chip';
+            chip.textContent = k + '=' + v;
+            prom.appendChild(chip);
+          }
+          block.appendChild(prom);
+        }
+
+        const table = document.createElement('table');
+        const tbody = document.createElement('tbody');
+        for (const p of grp.parts) {
+          const tr = document.createElement('tr');
+          const tdName = document.createElement('td');
+          tdName.textContent = String(p.name || p.part_id || '');
+          const tdCfg = document.createElement('td');
+          const wrap = document.createElement('div');
+          wrap.className = 'pill-wrap';
+          wrap.appendChild(buildPartOverridePills(p.orca_config || {}));
+          tdCfg.appendChild(wrap);
+          tr.append(tdName, tdCfg);
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        block.appendChild(table);
+        container.appendChild(block);
+      }
+
+      const exclSection = document.getElementById('excluded-section');
+      const exclList = document.getElementById('excluded-list');
+      exclList.replaceChildren();
+      const excluded = Array.isArray(cm.excluded_parts)
+        ? cm.excluded_parts
+        : (Array.isArray(job.excluded_parts) ? job.excluded_parts : []);
+      if (excluded.length > 0) {
+        for (const item of excluded) {
+          const txt = typeof item === 'string' ? item : String(item.name || item.part_id || '');
+          if (txt) exclList.appendChild(makePill(txt, 'muted'));
+        }
+        exclSection.classList.remove('hidden');
+      } else {
+        exclSection.classList.add('hidden');
+      }
+    }
+
+    // =========================================================================
+    // 8. Job Loading, Plate Switching, Unsliced Slice-Now & Smart Reload
+    // =========================================================================
+    const jobId = decodeURIComponent(location.pathname.split('/').filter(Boolean).pop() || '');
+
+    async function loadPlateGcode(plateId) {
+      const reqId = ++fetchPlateSeq;
+      hudEl.textContent = 'Fetching Plate ' + plateId + ' G-code...';
+      showError('');
+      try {
+        const gcodeUrl =
+          '/api/job/' + encodeURIComponent(jobId) + '/gcode' +
+          (getPlateCount(currentJob) > 1 ? ('?plate=' + encodeURIComponent(plateId)) : '');
+        const res = await fetch(gcodeUrl);
+        if (!res.ok) {
+          let msg = 'Failed to fetch G-code (HTTP ' + res.status + ')';
+          try {
+            const errBody = await res.json();
+            if (errBody && errBody.detail) msg = String(errBody.detail);
+          } catch {}
+          throw new Error(msg);
+        }
+        const gcodeText = await res.text();
+        if (reqId !== fetchPlateSeq) return;
+
+        hudEl.textContent = 'Parsing ' + (gcodeText.length / 1048576).toFixed(1) + ' MB G-code...';
+        const parsed = await parseGCodeAsync(gcodeText);
+        if (reqId !== fetchPlateSeq) return;
+
+        parsedData = parsed;
+        featureMask = (1 << FEATURE_PALETTE.length) - 1;
+        uploadParsedBuffers(parsedData);
+
+        const total = Math.max(1, parsedData.layers.length);
+        maxSlider.max = String(total);
+        maxSlider.value = String(total);
+        minSlider.max = String(total);
+        minSlider.value = '1';
+
+        renderStatsAndDrc(currentJob, plateId);
+        mergePausesForActivePlate();
+        renderLegend();
+        fitCamera('iso');
+        syncControlReadouts(true);
+        hideOverlay();
+      } catch (err) {
+        if (reqId !== fetchPlateSeq) return;
+        showError(String(err && err.message ? err.message : err));
+        hudEl.textContent = 'Failed to load G-code';
+      }
+    }
+
+    function selectPlate(plateId) {
+      activePlateId = plateId;
+      renderPlateTabs(currentJob);
+      loadPlateGcode(plateId);
+    }
+
+    async function handleSliceNow() {
+      showError('');
+      showInfo('');
+      showOverlay('Slicing in OrcaSlicer...', 'Running headless OrcaSlicer on the compiled .3mf. This may take a few seconds...', []);
+      try {
+        const res = await fetch('/api/slice-job/' + encodeURIComponent(jobId), { method: 'POST' });
+        await parseJsonResponse(res);
+        await loadJob();
+      } catch (err) {
+        const msg = String(err && err.message ? err.message : err);
+        showError(msg);
+        showOverlay(
+          'Slice Failed',
+          msg,
+          [{ label: 'Retry Slice Now', primary: true, onClick: handleSliceNow }]
+        );
+      }
+    }
+
+    async function loadJob() {
+      showError('');
+      showInfo('');
+      hudEl.textContent = 'Loading job metadata...';
+      try {
+        const jobRes = await fetch('/api/job/' + encodeURIComponent(jobId));
+        const job = await parseJsonResponse(jobRes);
+        currentJob = job;
+
+        document.getElementById('btn-download-3mf').href =
+          '/api/job/' + encodeURIComponent(job.job_id || jobId) + '/3mf';
+        const midShort = job.microversion_id ? job.microversion_id.slice(0, 10) : 'unknown';
+        document.getElementById('job-meta').textContent =
+          'Job ' + (job.job_id || jobId) + ' · mid ' + midShort;
+
+        bedWidth = (job.build_plate && Number(job.build_plate.width_mm)) || 250;
+        bedDepth = (job.build_plate && Number(job.build_plate.depth_mm)) || 250;
+        uploadBedGrid(bedWidth, bedDepth);
+
+        activePlateId = getAvailablePlateIds(job)[0] || 1;
+        renderPlateTabs(job);
+        renderStatsAndDrc(job, activePlateId);
+        renderAssembliesAndExcluded(job);
+
+        const hasPlatesGcode = Boolean(
+          job.plates_gcode &&
+          (Array.isArray(job.plates_gcode)
+            ? job.plates_gcode.length > 0
+            : Object.keys(job.plates_gcode).length > 0)
+        );
+        const isUnsliced = !job.gcode_path && !hasPlatesGcode && job.stats == null;
+        if (isUnsliced) {
+          parsedData = null;
+          mergedPauses = [];
+          renderPauseChips();
+          renderLegend();
+          fitCamera('iso');
+          syncControlReadouts(true);
+          showOverlay(
+            'Compiled .3mf — Not Sliced Yet',
+            'This job was compiled without running headless OrcaSlicer. Slice it now to inspect 3D toolpaths, speeds, flow rates, and print pauses.',
+            [{ label: 'Slice Now', primary: true, onClick: handleSliceNow }]
+          );
+          return;
+        }
+
+        await loadPlateGcode(activePlateId);
+      } catch (err) {
+        const msg = String(err && err.message ? err.message : err);
+        showError(msg);
+        hudEl.textContent = 'Error loading job';
+        showOverlay('Could Not Load Job', msg, [{ label: 'Retry', primary: true, onClick: loadJob }]);
+      }
+    }
+
+    // =========================================================================
+    // 9. Event Listeners & Keyboard Shortcuts
+    // =========================================================================
+    function stepMax(delta) {
+      if (!parsedData || !parsedData.layers.length) return;
+      const total = parsedData.layers.length;
+      const next = Math.max(1, Math.min(total, Number(maxSlider.value) + delta));
+      if (next === Number(maxSlider.value)) return;
+      maxSlider.value = String(next);
+      syncControlReadouts(true);
+    }
+
+    document.getElementById('max-dec').addEventListener('click', () => stepMax(-1));
+    document.getElementById('max-inc').addEventListener('click', () => stepMax(1));
+
+    maxSlider.addEventListener('input', () => syncControlReadouts(true));
+    minSlider.addEventListener('input', () => syncControlReadouts(false));
+    moveSlider.addEventListener('input', () => syncControlReadouts(false));
+    scaleSlider.addEventListener('input', () => {
+      beadScale = Number(scaleSlider.value) || 1.1;
+      syncControlReadouts(false);
+    });
+    dimCheck.addEventListener('change', () => {
+      dimLower = dimCheck.checked;
+      syncControlReadouts(false);
+    });
+    singleCheck.addEventListener('change', () => {
+      singleLayerOnly = singleCheck.checked;
+      syncControlReadouts(false);
+    });
+    travelCheck.addEventListener('change', () => {
+      showTravel = travelCheck.checked;
+      syncControlReadouts(false);
     });
 
-    document.getElementById('btn-reslice').addEventListener('click', async () => {
-      const btn = document.getElementById('btn-reslice');
-      btn.textContent = 'Re-slicing...';
+    document.getElementById('mode-switcher').addEventListener('click', (e) => {
+      const btn = e.target.closest('.mode-btn');
+      if (!btn) return;
+      colorMode = Number(btn.dataset.mode) || 0;
+      for (const el of document.querySelectorAll('#mode-switcher .mode-btn')) {
+        el.classList.toggle('active', el === btn);
+      }
+      renderLegend();
+      scheduleRender();
+    });
+
+    document.getElementById('btn-fit').addEventListener('click', () => fitCamera('iso'));
+    document.getElementById('btn-iso').addEventListener('click', () => fitCamera('iso'));
+    document.getElementById('btn-top').addEventListener('click', () => fitCamera('top'));
+    document.getElementById('btn-front').addEventListener('click', () => fitCamera('front'));
+
+    // Fix ArrowUp/ArrowDown double-stepping when a range input or form element has focus
+    window.addEventListener('keydown', (e) => {
+      const tag = e.target && e.target.tagName;
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        stepMax(1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        stepMax(-1);
+      } else if (e.key === 'r' || e.key === 'R') {
+        fitCamera('iso');
+      }
+    });
+
+    document.getElementById('btn-open-orca').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-open-orca');
       btn.disabled = true;
+      showError('');
+      showInfo('');
       try {
-        const res = await fetch('/api/reslice/' + jobId, { method: 'POST' });
-        const next = await res.json();
-        if (next.job_id) location.href = '/viewer/' + next.job_id;
+        const res = await fetch('/api/open-orca/' + encodeURIComponent(jobId), { method: 'POST' });
+        await parseJsonResponse(res);
+        showInfo('Opened .3mf in OrcaSlicer.');
+      } catch (err) {
+        showError('Open in Orca failed: ' + String(err && err.message ? err.message : err));
       } finally {
-        btn.textContent = 'Re-Slice Latest Microversion';
         btn.disabled = false;
       }
     });
 
-    loadJob();
+    document.getElementById('btn-reload').addEventListener('click', async () => {
+      const btn = document.getElementById('btn-reload');
+      const prevLabel = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = 'Checking...';
+      showError('');
+      showInfo('');
+      try {
+        const res = await fetch('/api/reload/' + encodeURIComponent(jobId), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: false }),
+        });
+        const data = await parseJsonResponse(res);
+        if (data.unchanged === true) {
+          showInfo('Already up to date — no Onshape changes (0 STL calls).');
+          return;
+        }
+        const nextId = data.job_id || jobId;
+        btn.textContent = 'Re-slicing...';
+        const sliceRes = await fetch('/api/slice-job/' + encodeURIComponent(nextId), {
+          method: 'POST',
+        });
+        const sliced = await parseJsonResponse(sliceRes);
+        location.assign('/viewer/' + encodeURIComponent(sliced.job_id || nextId));
+      } catch (err) {
+        showError('Reload failed: ' + String(err && err.message ? err.message : err));
+      } finally {
+        btn.textContent = prevLabel;
+        btn.disabled = false;
+      }
+    });
+
+    // Boot
+    if (initGL()) {
+      resizeViewport();
+      loadJob();
+    }
   </script>
 </body>
 </html>

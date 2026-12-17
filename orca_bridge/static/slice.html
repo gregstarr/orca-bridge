@@ -3,13 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OrcaBridge — Onshape 3MF Export</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700&display=swap"
-    rel="stylesheet"
-  />
+  <title>OrcaBridge — Onshape 3MF Export Hub</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -17,6 +11,7 @@
       --canvas: #0f172a;
       --surface: #0b1120;
       --surface-subtle: #111827;
+      --surface-raised: #162032;
       --border: #1e293b;
       --border-strong: #334155;
       --text: #f8fafc;
@@ -24,35 +19,49 @@
       --text-dim: #64748b;
       --accent: #ea580c;
       --accent-hover: #c2410c;
+      --accent-soft: rgba(234, 88, 12, 0.14);
+      --accent-border: rgba(249, 115, 22, 0.4);
       --ok: #4ade80;
       --ok-bg: rgba(34, 197, 94, 0.14);
       --ok-border: rgba(34, 197, 94, 0.4);
+      --warn: #fde68a;
+      --warn-bg: rgba(217, 119, 6, 0.14);
+      --warn-border: rgba(245, 158, 11, 0.45);
+      --info: #7dd3fc;
+      --info-bg: rgba(56, 189, 248, 0.12);
+      --info-border: rgba(56, 189, 248, 0.35);
+      --purple: #d8b4fe;
+      --purple-bg: rgba(168, 85, 247, 0.14);
+      --purple-border: rgba(168, 85, 247, 0.38);
       --err: #fecaca;
       --err-bg: rgba(220, 38, 38, 0.14);
       --err-border: rgba(220, 38, 38, 0.45);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas, monospace;
     }
 
     body {
-      font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-family: var(--font-sans);
       background: var(--canvas);
       color: var(--text);
       min-height: 100vh;
       display: grid;
       place-items: center;
       padding: 24px 16px;
-      letter-spacing: 0.005em;
+      line-height: 1.45;
     }
 
     .card {
       width: 100%;
-      max-width: 740px;
+      max-width: 820px;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 28px;
+      border-radius: 14px;
+      padding: 26px 28px;
       display: flex;
       flex-direction: column;
-      gap: 20px;
+      gap: 18px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
     }
 
     .header {
@@ -69,10 +78,18 @@
       flex: 1;
     }
 
+    .header-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
     .status-icon {
-      width: 24px;
-      height: 24px;
-      margin-top: 2px;
+      width: 26px;
+      height: 26px;
+      margin-top: 1px;
       flex-shrink: 0;
       display: flex;
       align-items: center;
@@ -88,30 +105,33 @@
       animation: spin 0.75s linear infinite;
     }
 
-    .badge-ok {
-      width: 24px;
-      height: 24px;
+    .badge-ok, .badge-err, .badge-idle {
+      width: 26px;
+      height: 26px;
       border-radius: 50%;
-      background: var(--ok-bg);
-      border: 1px solid var(--ok-border);
-      color: var(--ok);
       display: flex;
       align-items: center;
       justify-content: center;
     }
 
+    .badge-ok {
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-border);
+      color: var(--ok);
+    }
+
     .badge-err {
-      width: 24px;
-      height: 24px;
-      border-radius: 50%;
       background: var(--err-bg);
       border: 1px solid var(--err-border);
       color: #f87171;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       font-weight: 700;
       font-size: 13px;
+    }
+
+    .badge-idle {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: #fb923c;
     }
 
     .hidden { display: none !important; }
@@ -119,12 +139,18 @@
     @keyframes spin { to { transform: rotate(360deg); } }
 
     h1 {
-      font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
       font-size: 20px;
       font-weight: 700;
       letter-spacing: -0.02em;
       line-height: 1.25;
       color: var(--text);
+    }
+
+    .studio-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: #fb923c;
+      letter-spacing: 0.01em;
     }
 
     .summary-line {
@@ -134,11 +160,41 @@
       font-variant-numeric: tabular-nums;
     }
 
-    .summary-line .mono {
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    .mono {
+      font-family: var(--font-mono);
       font-size: 12px;
       color: #e2e8f0;
     }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-raised);
+      color: #cbd5e1;
+      font-family: var(--font-mono);
+      white-space: nowrap;
+    }
+
+    .pill.ok { background: var(--ok-bg); border-color: var(--ok-border); color: var(--ok); }
+    .pill.warn { background: var(--warn-bg); border-color: var(--warn-border); color: var(--warn); }
+    .pill.info { background: var(--info-bg); border-color: var(--info-border); color: var(--info); }
+    .pill.accent { background: var(--accent-soft); border-color: var(--accent-border); color: #fdba74; }
+    .pill.purple { background: var(--purple-bg); border-color: var(--purple-border); color: var(--purple); }
+    .pill.muted { background: rgba(100, 116, 139, 0.14); border-color: rgba(100, 116, 139, 0.35); color: #94a3b8; }
 
     .feedback {
       font-size: 13px;
@@ -146,20 +202,82 @@
       line-height: 1.45;
     }
 
-    .feedback.neutral {
+    .feedback.neutral { color: var(--text-muted); }
+    .feedback.warn { color: var(--warn); }
+
+    /* URL Paste Form */
+    .url-panel {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .url-row {
+      display: flex;
+      gap: 10px;
+      align-items: stretch;
+    }
+
+    .url-input {
+      flex: 1;
+      min-width: 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: #0b1120;
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 140ms ease;
+    }
+
+    .url-input:focus {
+      border-color: #f97316;
+    }
+
+    .url-input::placeholder {
+      color: var(--text-dim);
+    }
+
+    .url-options {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-size: 12.5px;
       color: var(--text-muted);
+    }
+
+    .check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .check-label input[type="checkbox"] {
+      accent-color: #f97316;
+      width: 14px;
+      height: 14px;
     }
 
     .actions {
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
+      gap: 8px;
       padding-top: 2px;
     }
 
     button, a.btn {
-      min-height: 40px;
-      padding: 9px 14px;
+      min-height: 38px;
+      padding: 8px 13px;
       border-radius: 8px;
       border: 1px solid var(--border-strong);
       background: #1e293b;
@@ -175,7 +293,7 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 8px;
+      gap: 7px;
       transition: background-color 140ms ease, border-color 140ms ease, opacity 140ms ease;
     }
 
@@ -190,7 +308,33 @@
       border-color: var(--accent-hover);
     }
 
-    button:hover:not(:disabled):not(.primary), a.btn:hover:not(.primary) {
+    button.ghost {
+      background: transparent;
+      border-color: var(--border);
+      color: var(--text-muted);
+      min-height: 32px;
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+
+    button.ghost:hover:not(:disabled) {
+      background: #1e293b;
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    button.danger {
+      background: rgba(220, 38, 38, 0.16);
+      border-color: var(--err-border);
+      color: #fca5a5;
+    }
+
+    button.danger:hover:not(:disabled) {
+      background: rgba(220, 38, 38, 0.28);
+    }
+
+    button:hover:not(:disabled):not(.primary):not(.ghost):not(.danger),
+    a.btn:hover:not(.primary) {
       background: #273549;
       border-color: #475569;
     }
@@ -202,7 +346,7 @@
 
     button:disabled {
       opacity: 0.55;
-      cursor: wait;
+      cursor: not-allowed;
     }
 
     .btn-icon {
@@ -212,69 +356,232 @@
     }
 
     .meta-strip {
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-      font-size: 12px;
+      font-family: var(--font-mono);
+      font-size: 11.5px;
       color: #cbd5e1;
       background: var(--surface-subtle);
       border: 1px solid var(--border);
       border-radius: 8px;
-      padding: 10px 14px;
+      padding: 9px 12px;
       line-height: 1.5;
       word-break: break-all;
       font-variant-numeric: tabular-nums;
     }
 
+    .section-block {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
     .section-label {
-      font-size: 12px;
-      font-weight: 600;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
       color: var(--text-muted);
-      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .warnings-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .warn-item {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      color: var(--warn);
+      line-height: 1.45;
+    }
+
+    .plates-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 8px;
+    }
+
+    .plate-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .plate-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .plate-detail {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .pauses-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pause-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12.5px;
+    }
+
+    .pause-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pause-z {
+      font-family: var(--font-mono);
+      font-weight: 600;
+      color: #fbbf24;
+    }
+
+    .pause-note {
+      color: var(--text);
+    }
+
+    .assembly-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .assembly-card {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      overflow: hidden;
+    }
+
+    .assembly-header {
+      padding: 9px 12px;
+      background: #0d1526;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .assembly-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .promoted-bar {
+      padding: 7px 12px;
+      background: rgba(234, 88, 12, 0.06);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+
+    .promoted-label {
+      color: var(--text-muted);
+      font-size: 11px;
+      font-weight: 600;
+      margin-right: 2px;
     }
 
     .parts-table {
       width: 100%;
       border-collapse: collapse;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      overflow: hidden;
-      font-size: 13px;
-      background: var(--surface-subtle);
+      font-size: 12.5px;
     }
 
     .parts-table th,
     .parts-table td {
       text-align: left;
-      padding: 9px 12px;
+      padding: 8px 12px;
       border-top: 1px solid var(--border);
       vertical-align: top;
     }
 
     .parts-table thead th {
       border-top: none;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 500;
       color: var(--text-muted);
-      background: #0d1526;
+      background: rgba(13, 21, 38, 0.55);
     }
 
     .part-name {
       font-weight: 500;
       color: var(--text);
+      white-space: nowrap;
     }
 
-    .part-role {
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-      font-size: 12px;
-      color: #cbd5e1;
-      word-break: break-word;
+    .override-cell {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
+    .kv-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+    }
+
+    .excluded-box {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 10px 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 8px;
     }
 
     .error-box {
       background: var(--err-bg);
       border: 1px solid var(--err-border);
       border-radius: 8px;
-      padding: 12px 14px;
-      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+      padding: 11px 13px;
+      font-family: var(--font-mono);
       font-size: 12px;
       line-height: 1.5;
       color: var(--err);
@@ -282,35 +589,23 @@
       word-break: break-word;
     }
 
-    @media (max-width: 520px) {
-      .card {
-        padding: 20px;
-        gap: 16px;
-      }
-      .actions {
-        flex-direction: column;
-      }
-      button, a.btn {
-        width: 100%;
-        min-height: 44px;
-      }
-      .parts-table thead {
-        display: none;
-      }
+    @media (max-width: 600px) {
+      .card { padding: 18px; gap: 14px; }
+      .url-row { flex-direction: column; }
+      .actions { flex-direction: column; }
+      button, a.btn { width: 100%; min-height: 42px; }
+      button.ghost { width: auto; min-height: 32px; }
+      .parts-table thead { display: none; }
       .parts-table tr {
         display: flex;
         flex-direction: column;
-        gap: 4px;
-        padding: 10px 12px;
+        gap: 5px;
+        padding: 9px 12px;
         border-top: 1px solid var(--border);
       }
-      .parts-table tr:first-child {
-        border-top: none;
-      }
-      .parts-table td {
-        border-top: none;
-        padding: 0;
-      }
+      .parts-table tr:first-child { border-top: none; }
+      .parts-table td { border-top: none; padding: 0; }
+      .part-name { white-space: normal; }
     }
 
     @media (prefers-reduced-motion: reduce) {
@@ -320,89 +615,240 @@
   </style>
 </head>
 <body>
-  <main class="card" id="app-card" data-state="loading">
+  <main class="card" id="app-card" data-state="idle">
     <div class="header">
       <div class="status-icon" aria-hidden="true">
-        <div id="spinner" class="spinner"></div>
+        <div id="spinner" class="spinner hidden"></div>
         <div id="badge-ok" class="badge-ok hidden">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="20 6 9 17 4 12"></polyline>
           </svg>
         </div>
         <div id="badge-err" class="badge-err hidden">!</div>
+        <div id="badge-idle" class="badge-idle">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+            <polyline points="2 17 12 22 22 17"></polyline>
+            <polyline points="2 12 12 17 22 12"></polyline>
+          </svg>
+        </div>
       </div>
+
       <div class="header-copy">
-        <h1 id="title">Exporting Onshape Part Studio...</h1>
+        <div class="header-top">
+          <div>
+            <div id="studio-label" class="studio-label hidden"></div>
+            <h1 id="title">OrcaBridge Export Hub</h1>
+          </div>
+          <button id="btn-toggle-url" class="ghost hidden" type="button">Paste URL</button>
+        </div>
         <p id="status" class="summary-line" role="status" aria-live="polite">
-          Locking latest microversion, reading Orca Part Config attributes, and compiling .3mf...
+          Paste any Onshape Part Studio URL below, or click the OrcaBridge bookmarklet from Onshape.
         </p>
+        <div id="status-pills" class="pill-row hidden"></div>
         <p id="feedback" class="feedback hidden" aria-live="polite"></p>
       </div>
     </div>
+
+    <form id="url-panel" class="url-panel hidden" novalidate>
+      <div class="url-row">
+        <input
+          id="onshape-url-input"
+          class="url-input"
+          type="url"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="https://cad.onshape.com/documents/.../w/.../e/..."
+          aria-label="Onshape Part Studio URL"
+        />
+        <button id="btn-export-url" class="primary" type="submit">Export Part Studio</button>
+      </div>
+      <div class="url-options">
+        <label class="check-label">
+          <input id="chk-force-url" type="checkbox" />
+          <span>Force Re-export (bypass microversion cache)</span>
+        </label>
+        <span class="mono" style="color: var(--text-dim);">Supports /w/, /v/, /m/ &amp; ?configuration=</span>
+      </div>
+    </form>
 
     <div id="actions" class="actions hidden"></div>
 
     <div id="error-box" class="error-box hidden" role="alert"></div>
 
-    <div id="meta" class="meta-strip"></div>
+    <div id="warnings-section" class="section-block hidden">
+      <div class="section-label">Compiler Warnings</div>
+      <div id="warnings-list" class="warnings-list"></div>
+    </div>
 
-    <section id="parts-section" class="hidden" aria-label="Exported parts">
-      <div id="parts-heading" class="section-label">Exported parts and overrides</div>
-      <table class="parts-table">
-        <thead>
-          <tr>
-            <th>Part</th>
-            <th>Subtype / Overrides</th>
-          </tr>
-        </thead>
-        <tbody id="parts-body"></tbody>
-      </table>
+    <div id="meta" class="meta-strip hidden"></div>
+
+    <section id="plates-section" class="section-block hidden" aria-label="Build plates">
+      <div class="section-label">
+        <span>Build Plates</span>
+        <span id="plates-count" class="mono"></span>
+      </div>
+      <div id="plates-grid" class="plates-grid"></div>
+    </section>
+
+    <section id="pauses-section" class="section-block hidden" aria-label="Print pauses">
+      <div class="section-label">
+        <span>Scheduled Print Pauses</span>
+        <span id="pauses-count" class="mono"></span>
+      </div>
+      <div id="pauses-list" class="pauses-list"></div>
+    </section>
+
+    <section id="parts-section" class="section-block hidden" aria-label="Assemblies and exported parts">
+      <div class="section-label">
+        <span id="parts-heading">Assemblies &amp; Exported Parts</span>
+        <span id="parts-count" class="mono"></span>
+      </div>
+      <div id="assemblies-container" class="assembly-list"></div>
+    </section>
+
+    <section id="excluded-section" class="section-block hidden" aria-label="Excluded parts">
+      <div class="section-label">
+        <span>Excluded Before Export</span>
+        <span id="excluded-count" class="mono"></span>
+      </div>
+      <div id="excluded-box" class="excluded-box"></div>
     </section>
   </main>
 
   <script>
     const params = new URLSearchParams(location.search);
     const autoSlice = params.get('auto_slice') === '1';
+    const initialForce = params.get('force') === '1' || params.get('force') === 'true';
 
-    const payload = {
+    let payload = {
       did: params.get('did') || '',
       wvm: params.get('wvm') || 'w',
       wvmid: params.get('wvmid') || '',
       eid: params.get('eid') || '',
       configuration: params.get('configuration') || '',
     };
+    let studioLabel = (params.get('label') || '').trim();
 
     const cardEl = document.getElementById('app-card');
     const spinner = document.getElementById('spinner');
     const badgeOk = document.getElementById('badge-ok');
     const badgeErr = document.getElementById('badge-err');
+    const badgeIdle = document.getElementById('badge-idle');
+    const studioLabelEl = document.getElementById('studio-label');
     const titleEl = document.getElementById('title');
     const statusEl = document.getElementById('status');
+    const statusPillsEl = document.getElementById('status-pills');
     const feedbackEl = document.getElementById('feedback');
+    const urlPanelEl = document.getElementById('url-panel');
+    const urlInputEl = document.getElementById('onshape-url-input');
+    const forceUrlChk = document.getElementById('chk-force-url');
+    const toggleUrlBtn = document.getElementById('btn-toggle-url');
     const metaEl = document.getElementById('meta');
+    const warningsSectionEl = document.getElementById('warnings-section');
+    const warningsListEl = document.getElementById('warnings-list');
+    const platesSectionEl = document.getElementById('plates-section');
+    const platesCountEl = document.getElementById('plates-count');
+    const platesGridEl = document.getElementById('plates-grid');
+    const pausesSectionEl = document.getElementById('pauses-section');
+    const pausesCountEl = document.getElementById('pauses-count');
+    const pausesListEl = document.getElementById('pauses-list');
     const partsSectionEl = document.getElementById('parts-section');
-    const partsBodyEl = document.getElementById('parts-body');
+    const partsHeadingEl = document.getElementById('parts-heading');
+    const partsCountEl = document.getElementById('parts-count');
+    const assembliesContainerEl = document.getElementById('assemblies-container');
+    const excludedSectionEl = document.getElementById('excluded-section');
+    const excludedCountEl = document.getElementById('excluded-count');
+    const excludedBoxEl = document.getElementById('excluded-box');
     const errorBox = document.getElementById('error-box');
     const actionsEl = document.getElementById('actions');
 
     let currentJob = null;
     let isBusy = false;
+    let activeAbortController = null;
+
+    const RESERVED_ROUTING_KEYS = new Set([
+      'subtype',
+      'orca_support_role',
+      'orca_parent_id',
+      'orca_assembly',
+      'assembly',
+      'exclude',
+      'plate',
+      'copies',
+      'keep_bed_xy',
+      'name',
+      'matrix',
+      'extra_overrides',
+      'extruder',
+    ]);
+
+    const ROLE_LABELS = {
+      smart_support: 'Smart Support',
+      smart_drum: 'Smart Drum',
+      support_drum: 'Smart Support',
+      base_flange: 'Base Flange',
+      interface_cap: 'Interface Cap',
+      anti_wobble_fin: 'Anti-Wobble Fin',
+      blocker: 'Support Blocker',
+      support_blocker: 'Support Blocker',
+      support_enforcer: 'Support Enforcer',
+      modifier_part: 'Modifier',
+      negative_part: 'Negative Volume',
+    };
 
     const ICONS = {
       open: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>',
       download: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
       slice: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
       reload: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>',
+      force: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+      cancel: '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
     };
+
+    function isTruthyFlag(v) {
+      return v === true || v === 1 || v === '1' || String(v).toLowerCase() === 'true';
+    }
+
+    function hasStudioParams() {
+      return Boolean(payload.did && payload.wvmid && payload.eid);
+    }
+
+    function parseOnshapeUrl(rawUrl) {
+      const trimmed = String(rawUrl || '').trim();
+      if (!trimmed) return null;
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(trimmed);
+      } catch {
+        return null;
+      }
+      const m = parsedUrl.pathname.match(/\/documents\/([A-Za-z0-9._-]+)\/([wvm])\/([A-Za-z0-9._-]+)\/e\/([A-Za-z0-9._-]+)/);
+      if (!m) return null;
+      return {
+        did: m[1],
+        wvm: m[2],
+        wvmid: m[3],
+        eid: m[4],
+        configuration: parsedUrl.searchParams.get('configuration') || '',
+      };
+    }
 
     function formatStudioMeta() {
       const cfgSuffix = payload.configuration ? ' · cfg ' + payload.configuration : '';
       return (
         'doc ' + (payload.did || '?') +
-        ' / ' + payload.wvm + '/' + (payload.wvmid || '?') +
+        ' / ' + (payload.wvm || 'w') + '/' + (payload.wvmid || '?') +
         ' / e/' + (payload.eid || '?') +
         cfgSuffix
       );
+    }
+
+    function makePill(text, tone = '') {
+      const el = document.createElement('span');
+      el.className = 'pill' + (tone ? ' ' + tone : '');
+      el.textContent = text;
+      return el;
     }
 
     function setVisualState(state) {
@@ -410,16 +856,30 @@
       spinner.classList.toggle('hidden', state !== 'loading');
       badgeOk.classList.toggle('hidden', state !== 'ready');
       badgeErr.classList.toggle('hidden', state !== 'error');
+      badgeIdle.classList.toggle('hidden', state !== 'idle');
     }
 
-    function setFeedback(text, isNeutral = false) {
+    function setStudioLabel(label) {
+      studioLabel = (label || '').trim();
+      if (studioLabel) {
+        studioLabelEl.textContent = studioLabel;
+        studioLabelEl.classList.remove('hidden');
+      } else {
+        studioLabelEl.textContent = '';
+        studioLabelEl.classList.add('hidden');
+      }
+    }
+
+    function setFeedback(text, tone = '') {
       if (!text) {
         feedbackEl.textContent = '';
         feedbackEl.classList.add('hidden');
+        feedbackEl.classList.remove('neutral', 'warn');
         return;
       }
       feedbackEl.textContent = text;
-      feedbackEl.classList.toggle('neutral', isNeutral);
+      feedbackEl.classList.toggle('neutral', tone === 'neutral');
+      feedbackEl.classList.toggle('warn', tone === 'warn');
       feedbackEl.classList.remove('hidden');
     }
 
@@ -433,65 +893,420 @@
       errorBox.classList.remove('hidden');
     }
 
+    function renderStatusPills(data) {
+      statusPillsEl.replaceChildren();
+      if (!data) {
+        statusPillsEl.classList.add('hidden');
+        return;
+      }
+      const cm = data.compile_meta || {};
+      const cacheHit = data.cache_hit !== undefined ? data.cache_hit : cm.cache_hit;
+      const apiCalls = data.api_calls !== undefined ? data.api_calls : cm.api_calls;
+      const plateCount = Number(cm.plate_count || (Array.isArray(cm.plates) ? cm.plates.length : 1));
+      const pausesCount = Array.isArray(cm.pauses) ? cm.pauses.length : 0;
+
+      if (data.unchanged === true) {
+        statusPillsEl.appendChild(makePill('Up to date', 'ok'));
+      }
+      if (cacheHit === true) {
+        statusPillsEl.appendChild(makePill('Cache Hit', 'ok'));
+      } else if (cacheHit === false) {
+        statusPillsEl.appendChild(makePill('Fresh Export', 'info'));
+      }
+      if (Number.isFinite(Number(apiCalls))) {
+        const n = Number(apiCalls);
+        statusPillsEl.appendChild(makePill(n + (n === 1 ? ' API call' : ' API calls'), n <= 2 ? 'ok' : 'info'));
+      }
+      if (payload.wvm === 'v') {
+        statusPillsEl.appendChild(makePill('Pinned Version', 'purple'));
+      } else if (payload.wvm === 'm') {
+        statusPillsEl.appendChild(makePill('Pinned Microversion', 'purple'));
+      }
+      if (plateCount > 1) {
+        statusPillsEl.appendChild(makePill(plateCount + ' Plates', 'accent'));
+      }
+      if (pausesCount > 0) {
+        statusPillsEl.appendChild(makePill(pausesCount + (pausesCount === 1 ? ' Pause' : ' Pauses'), 'warn'));
+      }
+
+      statusPillsEl.classList.toggle('hidden', statusPillsEl.childElementCount === 0);
+    }
+
     function renderSummaryLine(data) {
-      const count = (data.compile_meta && data.compile_meta.part_count) || (data.parts ? data.parts.length : 0);
-      const asmCount = (data.compile_meta && data.compile_meta.assembly_count) || 1;
+      const cm = data.compile_meta || {};
+      const count = cm.part_count || (Array.isArray(data.parts) ? data.parts.length : 0);
+      const asmCount = cm.assembly_count || (Array.isArray(cm.assemblies) ? cm.assemblies.length : 1);
+      const plateCount = Number(cm.plate_count || (Array.isArray(cm.plates) ? cm.plates.length : 1));
       const mid = data.microversion_id ? data.microversion_id.slice(0, 12) : 'unknown';
 
       statusEl.replaceChildren();
-      const parts = [
+      const chunks = [
         asmCount + ' ' + (asmCount === 1 ? 'assembly' : 'assemblies'),
         count + ' ' + (count === 1 ? 'part' : 'parts'),
       ];
-      statusEl.appendChild(document.createTextNode(parts.join(' · ') + ' · microversion '));
+      if (plateCount > 1) chunks.push(plateCount + ' plates');
+      if (cm.total_triangles) chunks.push(Number(cm.total_triangles).toLocaleString() + ' tris');
+      statusEl.appendChild(document.createTextNode(chunks.join(' · ') + ' · microversion '));
       const mono = document.createElement('span');
       mono.className = 'mono';
       mono.textContent = mid;
       statusEl.appendChild(mono);
     }
 
-    function renderPartsTable(data) {
-      const asmCount = (data.compile_meta && data.compile_meta.assembly_count) || 1;
-      const asmByPartName = new Map();
-      if (data.compile_meta && Array.isArray(data.compile_meta.assemblies)) {
-        for (const asm of data.compile_meta.assemblies) {
-          for (const pName of asm.parts || []) {
-            if (!asmByPartName.has(pName)) asmByPartName.set(pName, asm.name);
-          }
-        }
+    function renderWarnings(data) {
+      const cm = data.compile_meta || {};
+      const warnings = []
+        .concat(Array.isArray(cm.warnings) ? cm.warnings : [])
+        .concat(Array.isArray(data.warnings) ? data.warnings : []);
+      warningsListEl.replaceChildren();
+      if (warnings.length === 0) {
+        warningsSectionEl.classList.add('hidden');
+        return;
+      }
+      for (const w of warnings) {
+        const div = document.createElement('div');
+        div.className = 'warn-item';
+        div.textContent = String(w);
+        warningsListEl.appendChild(div);
+      }
+      warningsSectionEl.classList.remove('hidden');
+    }
+
+    function renderPlates(data) {
+      const cm = data.compile_meta || {};
+      const plates = Array.isArray(cm.plates) ? cm.plates : [];
+      const plateCount = Number(cm.plate_count || plates.length || 1);
+      platesGridEl.replaceChildren();
+      if (plateCount <= 1 && plates.length <= 1) {
+        platesSectionEl.classList.add('hidden');
+        return;
       }
 
-      partsBodyEl.replaceChildren();
-      if (!Array.isArray(data.parts) || data.parts.length === 0) {
+      const items = plates.length > 0
+        ? plates
+        : Array.from({ length: plateCount }, (_, idx) => ({ plate_id: idx + 1 }));
+
+      platesCountEl.textContent = items.length + ' plates';
+      for (let i = 0; i < items.length; i++) {
+        const pl = items[i] || {};
+        const pid = pl.plate_id ?? pl.id ?? (i + 1);
+        const card = document.createElement('div');
+        card.className = 'plate-card';
+
+        const title = document.createElement('div');
+        title.className = 'plate-title';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = 'Plate ' + pid;
+        title.appendChild(nameSpan);
+
+        const instCount = pl.instance_count ?? pl.instances ?? pl.object_count ?? (Array.isArray(pl.assemblies) ? pl.assemblies.length : null);
+        if (instCount != null) {
+          title.appendChild(makePill(instCount + (instCount === 1 ? ' item' : ' items'), 'info'));
+        }
+        card.appendChild(title);
+
+        const details = [];
+        if (Array.isArray(pl.assemblies) && pl.assemblies.length > 0) {
+          const names = pl.assemblies.map((a) => (typeof a === 'string' ? a : (a.name || ''))).filter(Boolean);
+          if (names.length) details.push(names.join(', '));
+        } else if (pl.assembly_count != null) {
+          const ac = Number(pl.assembly_count);
+          details.push(ac + (ac === 1 ? ' assembly' : ' assemblies'));
+        }
+        if (Array.isArray(pl.extruders) && pl.extruders.length > 0) {
+          details.push('ext ' + pl.extruders.join(', '));
+        } else if (pl.filament_maps) {
+          details.push('extruders: ' + pl.filament_maps);
+        }
+        const pauseCount = Array.isArray(pl.pauses) ? pl.pauses.length : Number(pl.pause_count || 0);
+        if (pauseCount > 0) details.push(pauseCount + (pauseCount === 1 ? ' pause' : ' pauses'));
+        if (details.length > 0) {
+          const det = document.createElement('div');
+          det.className = 'plate-detail';
+          det.textContent = details.join(' · ');
+          card.appendChild(det);
+        }
+        platesGridEl.appendChild(card);
+      }
+      platesSectionEl.classList.remove('hidden');
+    }
+
+    function renderPauses(data) {
+      const cm = data.compile_meta || {};
+      const pauses = Array.isArray(cm.pauses) ? cm.pauses : [];
+      pausesListEl.replaceChildren();
+      if (pauses.length === 0) {
+        pausesSectionEl.classList.add('hidden');
+        return;
+      }
+      pausesCountEl.textContent = pauses.length + (pauses.length === 1 ? ' pause' : ' pauses');
+      for (const p of pauses) {
+        const row = document.createElement('div');
+        row.className = 'pause-row';
+
+        const left = document.createElement('div');
+        left.className = 'pause-left';
+
+        const pid = p.plate_id ?? p.plate ?? 1;
+        left.appendChild(makePill('Plate ' + pid, 'accent'));
+
+        const zVal = Number(p.top_z_mm ?? p.top_z ?? p.z_mm ?? p.z ?? 0);
+        const zSpan = document.createElement('span');
+        zSpan.className = 'pause-z';
+        zSpan.textContent = 'Z = ' + (Number.isFinite(zVal) ? zVal.toFixed(2) : '?') + ' mm';
+        left.appendChild(zSpan);
+
+        const noteText = String(p.note || p.extra || 'Print pause');
+        const noteSpan = document.createElement('span');
+        noteSpan.className = 'pause-note';
+        noteSpan.textContent = noteText;
+        left.appendChild(noteSpan);
+
+        row.appendChild(left);
+
+        const right = document.createElement('div');
+        right.className = 'pill-row';
+        const gcode = String(p.custom_gcode || p.gcode || '').trim();
+        if (gcode && gcode !== 'pause_print') {
+          right.appendChild(makePill('Custom G-code', 'purple'));
+        } else {
+          right.appendChild(makePill('pause_print', 'warn'));
+        }
+        row.appendChild(right);
+        pausesListEl.appendChild(row);
+      }
+      pausesSectionEl.classList.remove('hidden');
+    }
+
+    function buildPartOverridePills(cfg) {
+      const frag = document.createDocumentFragment();
+      const subtype = cfg.subtype || 'normal_part';
+      if (subtype !== 'normal_part') {
+        frag.appendChild(makePill(ROLE_LABELS[subtype] || subtype, 'purple'));
+      } else if (!cfg.orca_support_role) {
+        frag.appendChild(makePill('normal_part', 'muted'));
+      }
+
+      if (cfg.orca_support_role) {
+        const role = String(cfg.orca_support_role);
+        frag.appendChild(makePill(ROLE_LABELS[role] || role, 'info'));
+      }
+      if (cfg.plate && String(cfg.plate) !== '1') {
+        frag.appendChild(makePill('Plate ' + cfg.plate, 'accent'));
+      }
+      if (cfg.copies && Number(cfg.copies) > 1) {
+        frag.appendChild(makePill('×' + cfg.copies, 'accent'));
+      }
+      if (isTruthyFlag(cfg.keep_bed_xy)) {
+        frag.appendChild(makePill('Keep XY', 'info'));
+      }
+      if (cfg.extruder) {
+        frag.appendChild(makePill('Ext ' + cfg.extruder, 'ok'));
+      }
+
+      for (const [k, v] of Object.entries(cfg)) {
+        if (RESERVED_ROUTING_KEYS.has(k)) continue;
+        if (v === '' || v === null || v === undefined) continue;
+        const chip = document.createElement('span');
+        chip.className = 'kv-chip';
+        chip.textContent = k + '=' + v;
+        frag.appendChild(chip);
+      }
+      return frag;
+    }
+
+    function renderAssembliesAndParts(data) {
+      const parts = Array.isArray(data.parts) ? data.parts : [];
+      const cm = data.compile_meta || {};
+      const assemblies = Array.isArray(cm.assemblies) ? cm.assemblies : [];
+
+      assembliesContainerEl.replaceChildren();
+      if (parts.length === 0) {
         partsSectionEl.classList.add('hidden');
         return;
       }
 
-      for (const part of data.parts) {
-        const tr = document.createElement('tr');
+      partsCountEl.textContent = parts.length + (parts.length === 1 ? ' part' : ' parts');
+      partsHeadingEl.textContent = assemblies.length > 1
+        ? 'Assemblies & Exported Parts (' + assemblies.length + ' groups)'
+        : 'Exported Parts & Overrides';
 
-        const tdName = document.createElement('td');
-        tdName.className = 'part-name';
-        const asmLabel = asmByPartName.get(part.name);
-        tdName.textContent =
-          asmCount > 1 && asmLabel && asmLabel !== part.name
-            ? asmLabel + ' / ' + part.name
-            : String(part.name || '');
+      // Build deterministic part_id -> part lookup (fallback by index/name without duplicate collisions)
+      const partById = new Map();
+      const unclaimedIndicesByName = new Map();
+      parts.forEach((p, idx) => {
+        if (p.part_id) partById.set(String(p.part_id), { part: p, idx });
+        const nameKey = String(p.name || '');
+        if (!unclaimedIndicesByName.has(nameKey)) unclaimedIndicesByName.set(nameKey, []);
+        unclaimedIndicesByName.get(nameKey).push(idx);
+      });
 
-        const tdRole = document.createElement('td');
-        tdRole.className = 'part-role';
-        const cfg = part.orca_config || {};
-        const subtype = cfg.subtype || 'normal_part';
-        const extras = Object.entries(cfg)
-          .filter(([k]) => k !== 'subtype' && k !== 'orca_support_role')
-          .map(([k, v]) => k + '=' + v);
-        tdRole.textContent = extras.length ? subtype + ' · ' + extras.join(', ') : subtype;
+      const claimed = new Set();
+      const grouped = [];
 
-        tr.append(tdName, tdRole);
-        partsBodyEl.appendChild(tr);
+      if (assemblies.length > 0) {
+        for (let ai = 0; ai < assemblies.length; ai++) {
+          const asm = assemblies[ai];
+          const memberParts = [];
+
+          if (Array.isArray(asm.part_ids) && asm.part_ids.length > 0) {
+            for (const pid of asm.part_ids) {
+              const hit = partById.get(String(pid));
+              if (hit && !claimed.has(hit.idx)) {
+                claimed.add(hit.idx);
+                memberParts.push(hit.part);
+              }
+            }
+          } else if (Array.isArray(asm.parts) && asm.parts.length > 0) {
+            for (const pName of asm.parts) {
+              const queue = unclaimedIndicesByName.get(String(pName || ''));
+              if (queue && queue.length > 0) {
+                const idx = queue.shift();
+                if (!claimed.has(idx)) {
+                  claimed.add(idx);
+                  memberParts.push(parts[idx]);
+                }
+              }
+            }
+          }
+
+          grouped.push({
+            name: asm.name || ('Assembly ' + (ai + 1)),
+            plateId: asm.plate_id ?? asm.plate ?? 1,
+            copies: Number(asm.copies || 1),
+            extruder: asm.extruder || null,
+            objectOverrides: asm.object_overrides || asm.promoted_overrides || asm.overrides || {},
+            parts: memberParts,
+          });
+        }
+      }
+
+      // Any unclaimed parts (legacy metadata or single ungrouped studio)
+      const remaining = parts.filter((_, idx) => !claimed.has(idx));
+      if (remaining.length > 0) {
+        grouped.push({
+          name: grouped.length === 0 ? 'Studio Parts' : 'Other Parts',
+          plateId: 1,
+          copies: 1,
+          extruder: null,
+          objectOverrides: {},
+          parts: remaining,
+        });
+      }
+
+      const showPlateBadge = Number(cm.plate_count || 1) > 1;
+
+      for (const grp of grouped) {
+        if (grp.parts.length === 0) continue;
+        const card = document.createElement('div');
+        card.className = 'assembly-card';
+
+        const header = document.createElement('div');
+        header.className = 'assembly-header';
+
+        const titleWrap = document.createElement('div');
+        titleWrap.className = 'assembly-title';
+        const nameEl = document.createElement('span');
+        nameEl.textContent = grp.name;
+        titleWrap.appendChild(nameEl);
+        if (grp.parts.length > 1) {
+          titleWrap.appendChild(makePill(grp.parts.length + ' bodies', 'muted'));
+        }
+        header.appendChild(titleWrap);
+
+        const badges = document.createElement('div');
+        badges.className = 'pill-row';
+        if (showPlateBadge || Number(grp.plateId) > 1) {
+          badges.appendChild(makePill('Plate ' + grp.plateId, 'accent'));
+        }
+        if (grp.copies > 1) {
+          badges.appendChild(makePill('×' + grp.copies + ' copies', 'accent'));
+        }
+        if (grp.extruder && String(grp.extruder) !== '1') {
+          badges.appendChild(makePill('Ext ' + grp.extruder, 'ok'));
+        }
+        header.appendChild(badges);
+        card.appendChild(header);
+
+        // Promoted <object>-level overrides (e.g. enable_support=1, seam_position=aligned)
+        const objEntries = Object.entries(grp.objectOverrides || {}).filter(
+          ([k, v]) => !RESERVED_ROUTING_KEYS.has(k) && v !== '' && v !== null && v !== undefined
+        );
+        if (objEntries.length > 0) {
+          const promBar = document.createElement('div');
+          promBar.className = 'promoted-bar';
+          const lbl = document.createElement('span');
+          lbl.className = 'promoted-label';
+          lbl.textContent = 'Object overrides:';
+          promBar.appendChild(lbl);
+          for (const [k, v] of objEntries) {
+            const chip = document.createElement('span');
+            chip.className = 'kv-chip';
+            chip.textContent = k + '=' + v;
+            promBar.appendChild(chip);
+          }
+          card.appendChild(promBar);
+        }
+
+        const table = document.createElement('table');
+        table.className = 'parts-table';
+        const thead = document.createElement('thead');
+        thead.innerHTML = '<tr><th>Part</th><th>Role &amp; Overrides</th></tr>';
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        for (const part of grp.parts) {
+          const tr = document.createElement('tr');
+          const tdName = document.createElement('td');
+          tdName.className = 'part-name';
+          tdName.textContent = String(part.name || part.part_id || '');
+
+          const tdOverrides = document.createElement('td');
+          const wrap = document.createElement('div');
+          wrap.className = 'override-cell';
+          wrap.appendChild(buildPartOverridePills(part.orca_config || {}));
+          tdOverrides.appendChild(wrap);
+
+          tr.append(tdName, tdOverrides);
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        card.appendChild(table);
+        assembliesContainerEl.appendChild(card);
       }
 
       partsSectionEl.classList.remove('hidden');
+    }
+
+    function renderExcluded(data) {
+      const cm = data.compile_meta || {};
+      const list = Array.isArray(cm.excluded_parts)
+        ? cm.excluded_parts
+        : (Array.isArray(data.excluded_parts) ? data.excluded_parts : []);
+      excludedBoxEl.replaceChildren();
+      if (list.length === 0) {
+        excludedSectionEl.classList.add('hidden');
+        return;
+      }
+      excludedCountEl.textContent = list.length + ' skipped';
+      for (const item of list) {
+        const label = typeof item === 'string' ? item : String(item.name || item.part_id || '');
+        if (label) excludedBoxEl.appendChild(makePill(label, 'muted'));
+      }
+      excludedSectionEl.classList.remove('hidden');
+    }
+
+    function renderJobDetails(data) {
+      renderSummaryLine(data);
+      renderStatusPills(data);
+      renderWarnings(data);
+      renderPlates(data);
+      renderPauses(data);
+      renderAssembliesAndParts(data);
+      renderExcluded(data);
+      metaEl.textContent = data.compiled_3mf || formatStudioMeta();
+      metaEl.classList.remove('hidden');
+      toggleUrlBtn.classList.remove('hidden');
     }
 
     function renderActionButtons(specs) {
@@ -509,7 +1324,7 @@
         } else {
           const b = document.createElement('button');
           b.type = 'button';
-          b.className = spec.primary ? 'primary' : '';
+          b.className = spec.variant || (spec.primary ? 'primary' : '');
           if (spec.id) b.id = spec.id;
           b.disabled = Boolean(spec.disabled);
           b.innerHTML = (spec.icon || '') + '<span></span>';
@@ -521,7 +1336,30 @@
       actionsEl.classList.toggle('hidden', specs.length === 0);
     }
 
+    function setAllActionButtonsDisabled(disabled) {
+      for (const el of actionsEl.querySelectorAll('button')) {
+        el.disabled = disabled;
+      }
+    }
+
+    function renderCancelAction() {
+      renderActionButtons([
+        {
+          id: 'btn-cancel',
+          label: 'Cancel',
+          icon: ICONS.cancel,
+          variant: 'danger',
+          onClick: () => {
+            if (activeAbortController) {
+              activeAbortController.abort();
+            }
+          },
+        },
+      ]);
+    }
+
     function renderReadyActions(data) {
+      const isImmutable = payload.wvm === 'v' || payload.wvm === 'm';
       renderActionButtons([
         {
           id: 'btn-open-orca',
@@ -539,15 +1377,21 @@
         },
         {
           id: 'btn-slice',
-          label: 'Slice',
+          label: 'Slice & Inspect',
           icon: ICONS.slice,
           onClick: () => handleSliceJob(data.job_id),
         },
         {
           id: 'btn-reload-mv',
-          label: 'Reload Latest Microversion',
+          label: isImmutable ? 'Check Pinned Version' : 'Reload Latest Microversion',
           icon: ICONS.reload,
-          onClick: () => compileExport({ isReload: true }),
+          onClick: () => handleReload({ force: false }),
+        },
+        {
+          id: 'btn-force-reexport',
+          label: 'Force Re-export',
+          icon: ICONS.force,
+          onClick: () => handleReload({ force: true }),
         },
       ]);
     }
@@ -561,17 +1405,24 @@
         data = { detail: text || ('HTTP ' + res.status) };
       }
       if (!res.ok) {
-        throw new Error(data.detail || ('Request failed (HTTP ' + res.status + ')'));
+        const detail = typeof data.detail === 'string'
+          ? data.detail
+          : (Array.isArray(data.detail) ? data.detail.map((d) => d.msg || JSON.stringify(d)).join('; ') : ('Request failed (HTTP ' + res.status + ')'));
+        throw new Error(detail);
       }
       return data;
     }
 
+    function isAbortError(err) {
+      return Boolean(err && (err.name === 'AbortError' || String(err).includes('AbortError')));
+    }
+
     async function handleOpenInOrca(jobId) {
       if (isBusy) return;
-      const btn = document.getElementById('btn-open-orca');
-      if (btn) btn.disabled = true;
+      isBusy = true;
+      setAllActionButtonsDisabled(true);
       showError('');
-      setFeedback('Launching OrcaSlicer...', true);
+      setFeedback('Launching OrcaSlicer...', 'neutral');
       try {
         const res = await fetch('/api/open-orca/' + encodeURIComponent(jobId), {
           method: 'POST',
@@ -582,17 +1433,20 @@
         setFeedback('');
         showError(String(err && err.message ? err.message : err));
       } finally {
-        if (btn) btn.disabled = false;
+        isBusy = false;
+        setAllActionButtonsDisabled(false);
       }
     }
 
     async function handleSliceJob(jobId) {
       if (isBusy) return;
       isBusy = true;
+      activeAbortController = new AbortController();
       showError('');
       setFeedback('');
       setVisualState('loading');
-      actionsEl.classList.add('hidden');
+      urlPanelEl.classList.add('hidden');
+      renderCancelAction();
       document.title = 'OrcaBridge — Slicing in Orca';
       titleEl.textContent = 'Slicing in Orca...';
 
@@ -606,65 +1460,74 @@
       try {
         const res = await fetch('/api/slice-job/' + encodeURIComponent(jobId), {
           method: 'POST',
+          signal: activeAbortController.signal,
         });
         const data = await parseJsonResponse(res);
         location.assign('/viewer/' + encodeURIComponent(data.job_id || jobId));
       } catch (err) {
-        setVisualState('error');
-        document.title = 'OrcaBridge — Slice Failed';
-        titleEl.textContent = 'Slice failed';
-        if (currentJob) {
-          renderSummaryLine(currentJob);
-          renderReadyActions(currentJob);
+        if (isAbortError(err)) {
+          if (currentJob) {
+            setVisualState('ready');
+            document.title = 'OrcaBridge — 3MF Ready';
+            titleEl.textContent = '3MF Ready';
+            renderJobDetails(currentJob);
+            renderReadyActions(currentJob);
+            setFeedback('Slice request cancelled. Compiled .3mf is still ready.', 'neutral');
+          } else {
+            enterUrlPasteMode('Slice cancelled.');
+          }
         } else {
-          statusEl.textContent = 'OrcaBridge returned an error while slicing this Part Studio.';
-          renderActionButtons([
-            { label: 'Retry Export', primary: true, onClick: () => compileExport({ isReload: false }) },
-          ]);
+          setVisualState('error');
+          document.title = 'OrcaBridge — Slice Failed';
+          titleEl.textContent = 'Slice failed';
+          if (currentJob) {
+            renderJobDetails(currentJob);
+            renderReadyActions(currentJob);
+            setFeedback('Previous compiled .3mf is still active — you can Open in Orca or retry slicing.', 'warn');
+          } else {
+            statusEl.textContent = 'OrcaBridge returned an error while slicing this Part Studio.';
+            renderActionButtons([
+              { label: 'Retry Export', primary: true, onClick: () => compileExport({ force: false }) },
+            ]);
+          }
+          showError(String(err && err.message ? err.message : err));
         }
-        showError(String(err && err.message ? err.message : err));
       } finally {
         clearInterval(timer);
+        activeAbortController = null;
         isBusy = false;
       }
     }
 
-    async function compileExport({ isReload = false } = {}) {
+    async function handleReload({ force = false } = {}) {
       if (isBusy) return;
-      if (!payload.did || !payload.wvmid || !payload.eid) {
-        setVisualState('error');
-        document.title = 'OrcaBridge — Missing Parameters';
-        titleEl.textContent = 'Missing Onshape Part Studio parameters';
-        statusEl.textContent = 'Click the OrcaBridge bookmarklet from an active Onshape Part Studio tab to export a .3mf.';
-        metaEl.textContent = 'Expected query parameters: did, wvm, wvmid, eid';
-        actionsEl.classList.add('hidden');
-        partsSectionEl.classList.add('hidden');
-        return;
+      if (!currentJob || !currentJob.job_id) {
+        return compileExport({ force });
       }
 
-      const previousMid = currentJob ? currentJob.microversion_id : null;
+      const previousJob = currentJob;
+      const previousMid = previousJob.microversion_id || '';
+      const isImmutable = payload.wvm === 'v' || payload.wvm === 'm';
+
       isBusy = true;
+      activeAbortController = new AbortController();
       showError('');
       setFeedback('');
       setVisualState('loading');
-      actionsEl.classList.add('hidden');
+      urlPanelEl.classList.add('hidden');
+      renderCancelAction();
 
-      if (!isReload) {
-        partsSectionEl.classList.add('hidden');
-      }
-
-      document.title = isReload
-        ? 'OrcaBridge — Reloading Latest Microversion'
-        : 'OrcaBridge — Exporting .3mf';
-      titleEl.textContent = isReload
-        ? 'Reloading latest microversion...'
-        : 'Exporting .3mf from Onshape...';
-      metaEl.textContent = formatStudioMeta();
+      document.title = force
+        ? 'OrcaBridge — Force Re-exporting'
+        : 'OrcaBridge — Checking Latest Microversion';
+      titleEl.textContent = force
+        ? 'Force re-exporting .3mf...'
+        : 'Checking latest microversion...';
 
       const started = Date.now();
-      const baseStatus = isReload
-        ? 'Locking latest microversion, exporting STLs, and compiling .3mf...'
-        : 'Locking microversion, reading Orca Part Config attributes, and compiling .3mf...';
+      const baseStatus = force
+        ? 'Bypassing cache, downloading STLs, and recompiling .3mf...'
+        : 'Checking Onshape microversion and reusing cache if unchanged...';
       statusEl.textContent = baseStatus + ' (0s)';
       const timer = setInterval(() => {
         const secs = Math.floor((Date.now() - started) / 1000);
@@ -672,70 +1535,228 @@
       }, 1000);
 
       try {
-        const res = await fetch('/api/send-to-orca', {
+        const reloadUrl = '/api/reload/' + encodeURIComponent(previousJob.job_id) + (force ? '?force=true' : '');
+        const res = await fetch(reloadUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...payload, open_gui: false }),
+          body: JSON.stringify({ force: Boolean(force) }),
+          signal: activeAbortController.signal,
         });
         const data = await parseJsonResponse(res);
         currentJob = data;
 
-        if (autoSlice && !isReload) {
+        setVisualState('ready');
+        document.title = 'OrcaBridge — 3MF Ready';
+        titleEl.textContent = '3MF Ready';
+        renderJobDetails(data);
+        renderReadyActions(data);
+
+        const nextMid = data.microversion_id || '';
+        const apiCalls = data.api_calls ?? (data.compile_meta && data.compile_meta.api_calls);
+        const callNote = Number.isFinite(Number(apiCalls)) ? ' · ' + apiCalls + (Number(apiCalls) === 1 ? ' API call' : ' API calls') : '';
+
+        if (force) {
+          if (isImmutable) {
+            setFeedback('Recompiled pinned ' + (payload.wvm === 'v' ? 'version' : 'microversion') + ' ' + nextMid.slice(0, 12) + callNote + '.', 'neutral');
+          } else {
+            setFeedback('Force re-exported microversion ' + nextMid.slice(0, 12) + callNote + '.');
+          }
+        } else if (data.unchanged === true) {
+          if (isImmutable) {
+            setFeedback('Pinned ' + (payload.wvm === 'v' ? 'version' : 'microversion') + ' is immutable — already up to date (0 STL calls). Use Force Re-export to recompile.', 'neutral');
+          } else {
+            setFeedback('Already up to date — no Onshape changes (0 STL calls' + callNote + ').', 'neutral');
+          }
+        } else if (previousMid && nextMid && previousMid !== nextMid) {
+          setFeedback('Updated to latest microversion (' + previousMid.slice(0, 8) + ' -> ' + nextMid.slice(0, 8) + callNote + ').');
+        } else if (isImmutable) {
+          setFeedback('Pinned ' + (payload.wvm === 'v' ? 'version' : 'microversion') + ' ' + nextMid.slice(0, 12) + ' is immutable.', 'neutral');
+        } else {
+          setFeedback('Reloaded microversion ' + nextMid.slice(0, 12) + callNote + '.');
+        }
+      } catch (err) {
+        if (isAbortError(err)) {
+          setVisualState('ready');
+          document.title = 'OrcaBridge — 3MF Ready';
+          titleEl.textContent = '3MF Ready';
+          renderJobDetails(previousJob);
+          renderReadyActions(previousJob);
+          setFeedback('Reload cancelled. Previous export (' + previousMid.slice(0, 10) + ') is still active.', 'neutral');
+        } else {
+          setVisualState('error');
+          document.title = 'OrcaBridge — Reload Failed';
+          titleEl.textContent = 'Reload failed';
+          renderJobDetails(previousJob);
+          renderReadyActions(previousJob);
+          setFeedback('Previous export (' + previousMid.slice(0, 10) + ') is still active and ready to use.', 'warn');
+          showError(String(err && err.message ? err.message : err));
+        }
+      } finally {
+        clearInterval(timer);
+        activeAbortController = null;
+        isBusy = false;
+      }
+    }
+
+    async function compileExport({ force = false } = {}) {
+      if (isBusy) return;
+      if (!hasStudioParams()) {
+        enterUrlPasteMode();
+        return;
+      }
+
+      isBusy = true;
+      activeAbortController = new AbortController();
+      showError('');
+      setFeedback('');
+      setVisualState('loading');
+      urlPanelEl.classList.add('hidden');
+      renderCancelAction();
+
+      if (!currentJob) {
+        statusPillsEl.classList.add('hidden');
+        warningsSectionEl.classList.add('hidden');
+        platesSectionEl.classList.add('hidden');
+        pausesSectionEl.classList.add('hidden');
+        partsSectionEl.classList.add('hidden');
+        excludedSectionEl.classList.add('hidden');
+      }
+
+      document.title = 'OrcaBridge — Exporting .3mf';
+      titleEl.textContent = force ? 'Force exporting .3mf from Onshape...' : 'Exporting .3mf from Onshape...';
+      metaEl.textContent = formatStudioMeta();
+      metaEl.classList.remove('hidden');
+
+      const started = Date.now();
+      const baseStatus = 'Locking microversion, reading Orca attributes, and compiling .3mf...';
+      statusEl.textContent = baseStatus + ' (0s)';
+      const timer = setInterval(() => {
+        const secs = Math.floor((Date.now() - started) / 1000);
+        statusEl.textContent = baseStatus + ' (' + secs + 's)';
+      }, 1000);
+
+      try {
+        const endpoint = '/api/send-to-orca' + (force ? '?force=true' : '');
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...payload, open_gui: false, force: Boolean(force) }),
+          signal: activeAbortController.signal,
+        });
+        const data = await parseJsonResponse(res);
+        currentJob = data;
+
+        if (autoSlice) {
           clearInterval(timer);
+          activeAbortController = null;
           isBusy = false;
           await handleSliceJob(data.job_id);
           return;
         }
 
         setVisualState('ready');
-        document.title = 'OrcaBridge — 3MF Ready';
+        document.title = studioLabel ? ('OrcaBridge — ' + studioLabel) : 'OrcaBridge — 3MF Ready';
         titleEl.textContent = '3MF Ready';
-        renderSummaryLine(data);
-        metaEl.textContent = data.compiled_3mf || formatStudioMeta();
-        renderPartsTable(data);
+        renderJobDetails(data);
         renderReadyActions(data);
 
-        if (isReload) {
-          if (payload.wvm === 'm') {
-            setFeedback('Recompiled pinned microversion ' + data.microversion_id.slice(0, 12) + '.', true);
-          } else if (previousMid && data.microversion_id && previousMid !== data.microversion_id) {
-            setFeedback(
-              'Updated to latest microversion (' +
-                previousMid.slice(0, 8) +
-                ' -> ' +
-                data.microversion_id.slice(0, 8) +
-                ').'
-            );
-          } else {
-            setFeedback('Already on the latest microversion (' + (data.microversion_id || '').slice(0, 8) + ').', true);
-          }
+        if (data.cache_hit === true) {
+          setFeedback('Served instantly from local microversion cache (0 STL calls).', 'neutral');
         }
       } catch (err) {
-        setVisualState('error');
-        document.title = 'OrcaBridge — Export Failed';
-        titleEl.textContent = isReload ? 'Reload failed' : '3MF export failed';
-        statusEl.textContent = 'OrcaBridge returned an error while compiling this Part Studio.';
-        showError(String(err && err.message ? err.message : err));
-        if (currentJob) {
-          renderReadyActions(currentJob);
+        if (isAbortError(err)) {
+          if (currentJob) {
+            setVisualState('ready');
+            document.title = 'OrcaBridge — 3MF Ready';
+            titleEl.textContent = '3MF Ready';
+            renderJobDetails(currentJob);
+            renderReadyActions(currentJob);
+            setFeedback('Export cancelled. Previous export is still active.', 'neutral');
+          } else {
+            enterUrlPasteMode('Export cancelled.');
+          }
         } else {
-          renderActionButtons([
-            {
-              id: 'btn-retry',
-              label: isReload ? 'Retry Reload' : 'Retry Export',
-              primary: true,
-              onClick: () => compileExport({ isReload }),
-            },
-          ]);
+          setVisualState('error');
+          document.title = 'OrcaBridge — Export Failed';
+          titleEl.textContent = '3MF export failed';
+          statusEl.textContent = 'OrcaBridge returned an error while compiling this Part Studio.';
+          showError(String(err && err.message ? err.message : err));
+          urlPanelEl.classList.remove('hidden');
+          if (currentJob) {
+            setFeedback('Previous export (' + (currentJob.microversion_id || '').slice(0, 10) + ') is still active.', 'warn');
+            renderReadyActions(currentJob);
+          } else {
+            renderActionButtons([
+              {
+                id: 'btn-retry',
+                label: 'Retry Export',
+                icon: ICONS.reload,
+                primary: true,
+                onClick: () => compileExport({ force }),
+              },
+            ]);
+          }
         }
       } finally {
         clearInterval(timer);
+        activeAbortController = null;
         isBusy = false;
       }
     }
 
-    metaEl.textContent = formatStudioMeta();
-    compileExport({ isReload: false });
+    function enterUrlPasteMode(feedbackText = '') {
+      setVisualState('idle');
+      document.title = 'OrcaBridge — Export Hub';
+      titleEl.textContent = 'OrcaBridge Export Hub';
+      statusEl.textContent = 'Paste any Onshape Part Studio URL below, or trigger the OrcaBridge bookmarklet from Onshape.';
+      statusPillsEl.classList.add('hidden');
+      actionsEl.classList.add('hidden');
+      warningsSectionEl.classList.add('hidden');
+      platesSectionEl.classList.add('hidden');
+      pausesSectionEl.classList.add('hidden');
+      partsSectionEl.classList.add('hidden');
+      excludedSectionEl.classList.add('hidden');
+      metaEl.classList.add('hidden');
+      toggleUrlBtn.classList.add('hidden');
+      urlPanelEl.classList.remove('hidden');
+      showError('');
+      setFeedback(feedbackText, 'neutral');
+      urlInputEl.focus();
+    }
+
+    toggleUrlBtn.addEventListener('click', () => {
+      if (isBusy) return;
+      const nowHidden = urlPanelEl.classList.toggle('hidden');
+      if (!nowHidden) urlInputEl.focus();
+    });
+
+    urlPanelEl.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (isBusy) return;
+      const parsed = parseOnshapeUrl(urlInputEl.value);
+      if (!parsed) {
+        showError('Invalid Onshape URL. Expected format:\nhttps://cad.onshape.com/documents/<did>/w/<wvmid>/e/<eid>');
+        urlInputEl.focus();
+        return;
+      }
+      showError('');
+      payload = parsed;
+      setStudioLabel('');
+      const nextParams = new URLSearchParams(parsed);
+      const force = Boolean(forceUrlChk.checked);
+      if (force) nextParams.set('force', '1');
+      try {
+        history.replaceState(null, '', location.pathname + '?' + nextParams.toString());
+      } catch {}
+      compileExport({ force });
+    });
+
+    setStudioLabel(studioLabel);
+    if (hasStudioParams()) {
+      compileExport({ force: initialForce });
+    } else {
+      enterUrlPasteMode();
+    }
   </script>
 </body>
 </html>
