@@ -2308,6 +2308,75 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
             self.assertAlmostEqual(min(v[0] for v in verts_a), 50.0, places=3)
             self.assertAlmostEqual(min(v[0] for v in verts_b), 100.0, places=3)
 
+    def test_detect_active_orca_presets_parses_conf_with_trailing_data_and_skips_3mf_entries(self) -> None:
+        from threemf_compiler import detect_active_orca_presets
+
+        conf_payload = {
+            "presets": {
+                "machine": "Prusa MINI 0.4 nozzle - greg",
+            },
+            "orca_presets": [
+                {
+                    "machine": "(compiled.3mf)",
+                    "process": "(compiled.3mf)",
+                    "filament": "(compiled.3mf)",
+                },
+                {
+                    "machine": "Prusa MINI 0.4 nozzle - greg",
+                    "process": "0.20mm Standard @MINI - Copy",
+                    "filament": "PETG MINI GREG",
+                    "filament_01": "PLA Support",
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            conf_path = Path(tmp) / "OrcaSlicer.conf"
+            # OrcaSlicer occasionally leaves trailing data after the root JSON object
+            conf_path.write_text(json.dumps(conf_payload, indent=2) + "\n# trailing\n", encoding="utf-8")
+            detected = detect_active_orca_presets(conf_path)
+            self.assertEqual(detected["printer_settings_id"], "Prusa MINI 0.4 nozzle - greg")
+            self.assertEqual(detected["print_settings_id"], "0.20mm Standard @MINI - Copy")
+            self.assertEqual(detected["filament_settings_id"], ["PETG MINI GREG", "PLA Support"])
+
+            # Even if presets.machine itself got polluted with a .3mf name, skip it and pick the real entry
+            conf_payload["presets"]["machine"] = "Prusa MINI (compiled.3mf)"
+            conf_path.write_text(json.dumps(conf_payload), encoding="utf-8")
+            detected2 = detect_active_orca_presets(conf_path)
+            self.assertEqual(detected2["printer_settings_id"], "Prusa MINI 0.4 nozzle - greg")
+
+    def test_compile_orca_3mf_project_presets_preserves_user_presets_without_printable_area(self) -> None:
+        verts, faces = make_box_mesh(0, 0, 0, 20, 20, 10)
+        parts = [
+            MeshPartInput("P1", verts, faces, {"subtype": "normal_part", "extruder": 1}),
+            MeshPartInput("P2", verts, faces, {"subtype": "normal_part", "extruder": 2, "plate": 2}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_with = Path(tmp) / "with_presets.3mf"
+            compile_orca_3mf(
+                parts,
+                output_path=out_with,
+                bed_size=(180.0, 180.0),
+                project_presets={
+                    "printer_settings_id": "Prusa MINI 0.4 nozzle - greg",
+                    "print_settings_id": "0.20mm Standard @MINI - Copy",
+                    "filament_settings_id": ["PETG MINI GREG"],
+                },
+            )
+            with zipfile.ZipFile(out_with, "r") as zf:
+                ps = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+            self.assertEqual(ps["printer_settings_id"], "Prusa MINI 0.4 nozzle - greg")
+            self.assertEqual(ps["print_settings_id"], "0.20mm Standard @MINI - Copy")
+            # Padded to 2 slots because P2 uses extruder 2
+            self.assertEqual(ps["filament_settings_id"], ["PETG MINI GREG", "PETG MINI GREG"])
+            self.assertNotIn("printable_area", ps)
+
+            out_without = Path(tmp) / "without_presets.3mf"
+            compile_orca_3mf(parts, output_path=out_without, bed_size=(180.0, 180.0))
+            with zipfile.ZipFile(out_without, "r") as zf:
+                ps2 = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+            self.assertNotIn("printer_settings_id", ps2)
+            self.assertEqual(ps2["printable_area"], ["0x0", "180x0", "180x180", "0x180"])
+
 
 if __name__ == "__main__":
     unittest.main()

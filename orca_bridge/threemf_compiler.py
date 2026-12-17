@@ -13,9 +13,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
+import sys
 from typing import Any
 from xml.sax.saxutils import escape
 import zipfile
@@ -1501,12 +1503,132 @@ def build_model_settings_xml(
     )
 
 
+def _is_project_preset_name(name: str) -> bool:
+    """Return True if a preset name is empty or a project-embedded (.3mf) override."""
+    cleaned = str(name or "").strip()
+    if not cleaned:
+        return True
+    lower = cleaned.lower()
+    if lower.endswith(".3mf)") or (cleaned.startswith("(") and cleaned.endswith(")")):
+        return True
+    return False
+
+
+def _default_orca_conf_path() -> Path | None:
+    """Return the platform-standard OrcaSlicer.conf path."""
+    if sys.platform.startswith("win"):
+        appdata = os.environ.get("APPDATA", "").strip()
+        if appdata:
+            return Path(appdata) / "OrcaSlicer" / "OrcaSlicer.conf"
+        return Path.home() / "AppData" / "Roaming" / "OrcaSlicer" / "OrcaSlicer.conf"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "OrcaSlicer" / "OrcaSlicer.conf"
+    xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg) / "OrcaSlicer" / "OrcaSlicer.conf"
+    return Path.home() / ".config" / "OrcaSlicer" / "OrcaSlicer.conf"
+
+
+def detect_active_orca_presets(conf_path: Path | None = None) -> dict[str, Any]:
+    """Read OrcaSlicer.conf and return active non-project printer/process/filament preset IDs.
+
+    Returns a dict with any discovered subset of:
+      - ``printer_settings_id``: str
+      - ``print_settings_id``: str
+      - ``filament_settings_id``: list[str]
+
+    Returns ``{}`` if OrcaSlicer.conf cannot be found, read, or parsed.
+    """
+    path = conf_path if conf_path is not None else _default_orca_conf_path()
+    if path is None:
+        return {}
+    try:
+        raw_text = path.read_text(encoding="utf-8", errors="replace").lstrip()
+    except OSError:
+        return {}
+    if not raw_text:
+        return {}
+    try:
+        data, _ = json.JSONDecoder().raw_decode(raw_text)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+
+    presets = data.get("presets") if isinstance(data.get("presets"), dict) else {}
+    machine = str(presets.get("machine") or "").strip()
+    process = str(presets.get("print") or presets.get("process") or "").strip()
+    filament = str(presets.get("filament") or "").strip()
+    if _is_project_preset_name(machine):
+        machine = ""
+    if _is_project_preset_name(process):
+        process = ""
+    if _is_project_preset_name(filament):
+        filament = ""
+
+    orca_presets = data.get("orca_presets") if isinstance(data.get("orca_presets"), list) else []
+    matched: dict[str, Any] | None = None
+    if machine:
+        for entry in orca_presets:
+            if not isinstance(entry, dict):
+                continue
+            cand = str(entry.get("machine") or "").strip()
+            if cand == machine and not _is_project_preset_name(cand):
+                matched = entry
+                break
+    if matched is None:
+        for entry in orca_presets:
+            if not isinstance(entry, dict):
+                continue
+            cand = str(entry.get("machine") or "").strip()
+            if not _is_project_preset_name(cand):
+                matched = entry
+                if not machine:
+                    machine = cand
+                break
+
+    filaments: list[str] = []
+    if matched is not None:
+        if not process:
+            cand_proc = str(matched.get("process") or matched.get("print") or "").strip()
+            if not _is_project_preset_name(cand_proc):
+                process = cand_proc
+        # Collect primary "filament" plus numbered "filament_01", "filament_02", ...
+        numbered: list[tuple[int, str]] = []
+        primary_fil = str(matched.get("filament") or "").strip()
+        if not _is_project_preset_name(primary_fil):
+            numbered.append((0, primary_fil))
+        for k, v in matched.items():
+            if not isinstance(k, str) or not k.startswith("filament_"):
+                continue
+            suffix = k[len("filament_") :]
+            if suffix.isdigit():
+                val = str(v or "").strip()
+                if not _is_project_preset_name(val):
+                    numbered.append((int(suffix), val))
+        numbered.sort(key=lambda item: item[0])
+        filaments = [val for _, val in numbered]
+
+    if not filaments and filament:
+        filaments = [filament]
+
+    result: dict[str, Any] = {}
+    if machine:
+        result["printer_settings_id"] = machine
+    if process:
+        result["print_settings_id"] = process
+    if filaments:
+        result["filament_settings_id"] = filaments
+    return result
+
+
 def compile_orca_3mf(
     parts: list[MeshPartInput],
     output_path: Path,
     assembly_name: str = "Print_Prep",
     bed_size: tuple[float, float] = (250.0, 250.0),
     pauses: list[PrintPauseInput] | None = None,
+    project_presets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile Print_Prep parts into an Orca-compatible .3mf with multi-plate, copies & pauses."""
     if not parts:
@@ -1929,25 +2051,65 @@ def compile_orca_3mf(
 
         # Minimal project metadata so OrcaSlicer GUI recognizes this .3mf as a project
         # (creating all <plate> entries, preserving world plate offsets, and loading
-        # Metadata/custom_gcode_per_layer.xml pauses) without overriding the user's
-        # active printer/process/filament presets.
-        project_settings_json = (
-            json.dumps(
-                {
-                    "from": "project",
-                    "name": "project_settings",
-                    "printable_area": [
-                        "0x0",
-                        f"{bed_w:g}x0",
-                        f"{bed_w:g}x{bed_d:g}",
-                        f"0x{bed_d:g}",
-                    ],
-                    "version": "02.08.01.55",
-                },
-                indent=2,
-            )
-            + "\n"
-        )
+        # Metadata/custom_gcode_per_layer.xml pauses). When active preset IDs are
+        # supplied, reference them directly without extra option overrides so OrcaSlicer
+        # keeps the user's real printer/process/filament presets instead of switching to
+        # anonymous "(compiled.3mf)" project presets.
+        plate_ext_counts: dict[int, int] = {}
+        for pid_k, idxs_k in plate_asm_indices.items():
+            exts_k: set[int] = set()
+            for idx_a in idxs_k:
+                try:
+                    exts_k.add(int(float(assemblies_summary[idx_a].get("extruder", "1"))))
+                except ValueError:
+                    exts_k.add(1)
+                for part in assemblies[idx_a].parts:
+                    ev = _get_cached_config(part, cfg_cache).get("extruder")
+                    if ev not in (None, "", "0"):
+                        try:
+                            ei = int(float(str(ev)))
+                            if ei >= 1:
+                                exts_k.add(ei)
+                        except ValueError:
+                            pass
+            plate_ext_counts[pid_k] = max(exts_k) if exts_k else 1
+        max_extruder_used = max(plate_ext_counts.values()) if plate_ext_counts else 1
+
+        project_settings_payload: dict[str, Any] = {
+            "from": "project",
+            "name": "project_settings",
+            "version": "02.08.01.55",
+        }
+        presets_in = project_presets if isinstance(project_presets, dict) else {}
+        printer_id = str(presets_in.get("printer_settings_id") or "").strip()
+        print_id = str(presets_in.get("print_settings_id") or "").strip()
+        raw_fils = presets_in.get("filament_settings_id")
+        fil_ids: list[str] = []
+        if isinstance(raw_fils, str):
+            if raw_fils.strip():
+                fil_ids = [raw_fils.strip()]
+        elif isinstance(raw_fils, (list, tuple)):
+            fil_ids = [str(f).strip() for f in raw_fils if str(f or "").strip()]
+
+        if printer_id and not _is_project_preset_name(printer_id):
+            project_settings_payload["printer_settings_id"] = printer_id
+        else:
+            project_settings_payload["printable_area"] = [
+                "0x0",
+                f"{bed_w:g}x0",
+                f"{bed_w:g}x{bed_d:g}",
+                f"0x{bed_d:g}",
+            ]
+        if print_id and not _is_project_preset_name(print_id):
+            project_settings_payload["print_settings_id"] = print_id
+        if fil_ids:
+            clean_fils = [f for f in fil_ids if not _is_project_preset_name(f)]
+            if clean_fils:
+                while len(clean_fils) < max_extruder_used:
+                    clean_fils.append(clean_fils[0])
+                project_settings_payload["filament_settings_id"] = clean_fils
+
+        project_settings_json = json.dumps(project_settings_payload, indent=2) + "\n"
         slice_info_xml = (
             '<?xml version="1.0" encoding="UTF-8"?>\n'
             "<config>\n"
@@ -1967,24 +2129,6 @@ def compile_orca_3mf(
         zf.writestr("Metadata/project_settings.config", project_settings_json)
         zf.writestr("Metadata/slice_info.config", slice_info_xml)
         if resolved_pauses:
-            plate_ext_counts: dict[int, int] = {}
-            for pid_k, idxs_k in plate_asm_indices.items():
-                exts_k: set[int] = set()
-                for idx_a in idxs_k:
-                    try:
-                        exts_k.add(int(float(assemblies_summary[idx_a].get("extruder", "1"))))
-                    except ValueError:
-                        exts_k.add(1)
-                    for part in assemblies[idx_a].parts:
-                        ev = _get_cached_config(part, cfg_cache).get("extruder")
-                        if ev not in (None, "", "0"):
-                            try:
-                                ei = int(float(str(ev)))
-                                if ei >= 1:
-                                    exts_k.add(ei)
-                            except ValueError:
-                                pass
-                plate_ext_counts[pid_k] = max(exts_k) if exts_k else 1
             custom_gcode_xml = build_custom_gcode_per_layer_xml(
                 pauses_by_plate,
                 plate_extruder_counts=plate_ext_counts,

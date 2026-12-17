@@ -27,7 +27,7 @@ from onshape_client import (
     validate_onshape_target,
 )
 from orca_runner import expand_path, open_in_orca_gui
-from threemf_compiler import compile_orca_3mf, load_stl_part
+from threemf_compiler import compile_orca_3mf, detect_active_orca_presets, load_stl_part
 
 BASE_DIR = Path(__file__).resolve().parent
 ENV_PATH = BASE_DIR / ".env"
@@ -64,6 +64,51 @@ def parse_onshape_url(url: str) -> dict[str, str]:
     }
 
 
+def _read_preset_name_from_json(raw_path: Any) -> str:
+    """Read a preset's 'name' field from an OrcaSlicer JSON preset file, falling back to stem."""
+    text_path = str(raw_path or "").strip()
+    if not text_path:
+        return ""
+    path = expand_path(text_path)
+    try:
+        if path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(data, dict):
+                name = str(data.get("name") or "").strip()
+                if name:
+                    return name
+    except Exception:
+        pass
+    return path.stem.strip()
+
+
+def _resolve_project_presets(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Resolve active OrcaSlicer preset IDs from config.yaml preset paths or OrcaSlicer.conf."""
+    detected = detect_active_orca_presets()
+    orca_cfg = cfg.get("orca") if isinstance(cfg.get("orca"), dict) else {}
+    printer_id = _read_preset_name_from_json(orca_cfg.get("printer_json")) or str(
+        detected.get("printer_settings_id") or ""
+    )
+    process_id = _read_preset_name_from_json(orca_cfg.get("process_json")) or str(
+        detected.get("print_settings_id") or ""
+    )
+    fil_from_cfg = _read_preset_name_from_json(orca_cfg.get("filament_json"))
+    filaments: list[str] = []
+    if fil_from_cfg:
+        filaments = [fil_from_cfg]
+    elif isinstance(detected.get("filament_settings_id"), list):
+        filaments = [str(f) for f in detected["filament_settings_id"] if str(f or "").strip()]
+
+    out: dict[str, Any] = {}
+    if printer_id:
+        out["printer_settings_id"] = printer_id
+    if process_id:
+        out["print_settings_id"] = process_id
+    if filaments:
+        out["filament_settings_id"] = filaments
+    return out
+
+
 def compile_onshape_studio_to_3mf(
     *,
     did: str,
@@ -86,8 +131,10 @@ def compile_onshape_studio_to_3mf(
     chord_tol = float(cfg["onshape"].get("stl_chord_tolerance", 0.02))
     bed_w = float(cfg["build_plate"]["width_mm"])
     bed_d = float(cfg["build_plate"]["depth_mm"])
+    project_presets = _resolve_project_presets(cfg)
+    presets_sig = json.dumps(project_presets, sort_keys=True) if project_presets else ""
 
-    cache_sig = f"v4|{configuration}|{angle_tol}|{chord_tol}|{bed_w}x{bed_d}"
+    cache_sig = f"v5|{configuration}|{angle_tol}|{chord_tol}|{bed_w}x{bed_d}|{presets_sig}"
     cache_key = hashlib.sha256(cache_sig.encode("utf-8")).hexdigest()[:12]
 
     owned_client = client is None
@@ -182,6 +229,7 @@ def compile_onshape_studio_to_3mf(
             assembly_name="Print_Prep",
             bed_size=(bed_w, bed_d),
             pauses=pauses,
+            project_presets=project_presets,
         )
 
         # Merge pre-STL excluded part names into compile_meta["excluded_parts"]

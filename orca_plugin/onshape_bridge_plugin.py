@@ -50,7 +50,11 @@ if "OnshapeClient" not in globals() or "compile_orca_3mf" not in globals():
         sys.path.insert(0, str(_bridge_dir))
     from onshape_client import OnshapeClient  # type: ignore[no-redef]
     from send_to_orca import parse_onshape_url  # type: ignore[no-redef]
-    from threemf_compiler import compile_orca_3mf, load_stl_part  # type: ignore[no-redef]
+    from threemf_compiler import (  # type: ignore[no-redef]
+        compile_orca_3mf,
+        detect_active_orca_presets,
+        load_stl_part,
+    )
 
 
 PLUGIN_DISPLAY_NAME = "Onshape"
@@ -121,11 +125,13 @@ def _compute_plugin_cache_key(
     bed_depth_mm: float,
     stl_angle_tolerance: float = DEFAULT_STL_ANGLE_TOL,
     stl_chord_tolerance: float = DEFAULT_STL_CHORD_TOL,
+    project_presets: dict[str, Any] | None = None,
 ) -> str:
-    """Short deterministic hash isolating cache dirs by config, bed size, and STL tolerances."""
+    """Short deterministic hash isolating cache dirs by config, bed size, tolerances, and active presets."""
+    presets_sig = json.dumps(project_presets, sort_keys=True) if project_presets else ""
     raw = (
-        f"v4|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
-        f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}"
+        f"v5|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}|{presets_sig}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 
@@ -743,8 +749,9 @@ def _call_compile_orca_3mf(
     assembly_name: str,
     bed_size: tuple[float, float],
     pauses: list[Any],
+    project_presets: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Invoke compile_orca_3mf, forwarding pauses when supported by the compiler version."""
+    """Invoke compile_orca_3mf, forwarding pauses and project_presets when supported."""
     kwargs: dict[str, Any] = {
         "output_path": output_path,
         "assembly_name": assembly_name,
@@ -752,10 +759,13 @@ def _call_compile_orca_3mf(
     }
     try:
         sig = inspect.signature(compile_orca_3mf)
-        if "pauses" in sig.parameters or any(
+        has_var_kw = any(
             p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-        ):
+        )
+        if "pauses" in sig.parameters or has_var_kw:
             kwargs["pauses"] = pauses
+        if project_presets and ("project_presets" in sig.parameters or has_var_kw):
+            kwargs["project_presets"] = project_presets
     except (TypeError, ValueError):
         pass
     return compile_orca_3mf(mesh_parts, **kwargs)
@@ -2003,12 +2013,18 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
                 )
                 lock_api_calls = 1
 
+            project_presets = (
+                detect_active_orca_presets()
+                if callable(globals().get("detect_active_orca_presets"))
+                else {}
+            )
             cache_key = _compute_plugin_cache_key(
                 target["configuration"],
                 bed_w,
                 bed_d,
                 angle_tol,
                 chord_tol,
+                project_presets=project_presets,
             )
             job_dir = self.store.exports_dir / target["did"] / target["eid"] / f"{mid}_{cache_key}"
             compiled_3mf = job_dir / "compiled.3mf"
@@ -2075,6 +2091,7 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
                     assembly_name=label or "Print_Prep",
                     bed_size=(bed_w, bed_d),
                     pauses=pauses,
+                    project_presets=project_presets,
                 )
                 part_count = int(compile_meta["part_count"])
                 warnings = [str(w) for w in compile_meta.get("warnings", [])]
