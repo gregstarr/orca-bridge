@@ -219,7 +219,7 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
         annotation { "Name" : "Parts to arrange", "Filter" : EntityType.BODY && (BodyType.SOLID || BodyType.COMPOSITE) }
         definition.parts is Query;
 
-        annotation { "Name" : "Bottom faces (optional — pick up to 1 planar face per part)", "Filter" : EntityType.FACE && GeometryType.PLANE }
+        annotation { "Name" : "Bottom faces (optional - pick up to 1 planar face per part)", "Filter" : EntityType.FACE && GeometryType.PLANE }
         definition.bottomFaces is Query;
 
         annotation { "Name" : "Auto-pack parts in XY grid", "Default" : true }
@@ -900,7 +900,7 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
             reportFeatureInfo(
                 context,
                 id,
-                "Fits bed (" ~ size(groups) ~ " group(s), 1 plate) — " ~ plate1UsedX ~ " x " ~ plate1UsedY ~ " x " ~ maxZMm ~ " mm"
+                "Fits bed (" ~ size(groups) ~ " group(s), 1 plate) - " ~ plate1UsedX ~ " x " ~ plate1UsedY ~ " x " ~ maxZMm ~ " mm"
             );
         }
         else

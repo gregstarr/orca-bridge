@@ -203,7 +203,7 @@ export const couponCrop = defineFeature(function(context is Context, id is Id, d
         var hasTolFaces = !isQueryEmpty(context, definition.toleranceFaces);
         if (!hasTolFaces)
         {
-            reportFeatureWarning(context, id, "No tolerance faces selected — all 3 coupons will be identical nominal copies.");
+            reportFeatureWarning(context, id, "No tolerance faces selected - all 3 coupons will be identical nominal copies.");
         }
 
         // Tag tolerance faces so they propagate cleanly through single crop + opPattern
