@@ -124,7 +124,7 @@ def _compute_plugin_cache_key(
 ) -> str:
     """Short deterministic hash isolating cache dirs by config, bed size, and STL tolerances."""
     raw = (
-        f"v2|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v3|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
@@ -349,16 +349,18 @@ def _parse_pause_layer_elem(layer: ET.Element, plate_id: int) -> dict[str, Any]:
         top_z = round(float(raw_z), 3)
     except ValueError:
         top_z = 0.0
+    layer_type = layer.attrib.get("type", "1")
     gcode = layer.attrib.get("gcode", "pause_print")
-    note = layer.attrib.get("extra", "") or ("Print pause" if gcode == "pause_print" else "Custom G-code")
+    is_custom = (layer_type != "1") and (gcode not in ("pause_print", "PAUSE"))
+    note = layer.attrib.get("extra", "") or ("Custom G-code" if is_custom else "Print pause")
     return {
         "plate_id": plate_id,
         "top_z_mm": top_z,
-        "type": layer.attrib.get("type", "1"),
+        "type": layer_type,
         "extruder": layer.attrib.get("extruder", "0"),
         "note": note,
         "gcode": gcode,
-        "is_custom_gcode": gcode != "pause_print",
+        "is_custom_gcode": is_custom,
     }
 
 

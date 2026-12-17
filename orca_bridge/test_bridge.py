@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -1303,7 +1304,8 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
                 raise AssertionError(f"Unexpected request: {method} {path}")
 
             client._request = fake_request  # type: ignore[method-assign]
-            bundle = client.export_studio_data("doc1", "m", "mv1", "elem1", tmp_dir)
+            with patch.object(client, "_try_bulk_gltf_export", return_value=None):
+                bundle = client.export_studio_data("doc1", "m", "mv1", "elem1", tmp_dir)
             mid, exported, pauses, excluded, api_calls = bundle
             self.assertEqual(mid, "mv1")
             self.assertTrue(bundle.used_bulk_stl)
@@ -1426,7 +1428,8 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
                 raise AssertionError(f"Unexpected: {path}")
 
             client._request = fake_request  # type: ignore[method-assign]
-            bundle = client.export_studio_data("doc1", "m", "mv1", "elem1", tmp_dir)
+            with patch.object(client, "_try_bulk_gltf_export", return_value=None):
+                bundle = client.export_studio_data("doc1", "m", "mv1", "elem1", tmp_dir)
             by_pid = {p.part_id: p for p in bundle.parts}
             self.assertEqual(set(by_pid.keys()), {"S1", "S2", "CC1", "CC2"})
             # Open composite inherits composite-level config + assembly name
@@ -1573,7 +1576,7 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
                     dy = abs(inst_pts[idx_i][1] - inst_pts[idx_j][1])
                     self.assertTrue(dx >= 35.9 or dy >= 25.9, f"Copies overlapped: {inst_pts}")
 
-            # Verify pauses XML content (type=1 pause_print + type=3 M600)
+            # Verify pauses XML content (type=1 pause_print + type=4 M600, <custom_gcodes_per_layer>)
             self.assertEqual(len(report["pauses"]), 2)
             pause_p1 = next(p for p in report["pauses"] if p["plate_id"] == "1")
             pause_p2 = next(p for p in report["pauses"] if p["plate_id"] == "2")
@@ -1583,13 +1586,16 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
             self.assertIn("Insert M3 nut", pause_p1["extra"])
             self.assertIn("Check fit", pause_p1["extra"])
             self.assertEqual(pause_p2["top_z"], "10.00")
-            self.assertEqual(pause_p2["type"], "3")
+            self.assertEqual(pause_p2["type"], "4")
             self.assertEqual(pause_p2["gcode"], "M600")
 
-            # Verify Content_Types includes xml and <build> has 4 items (3 copies + 1)
+            # Verify Content_Types includes xml, <custom_gcodes_per_layer> schema, and 4 <build> items
             with zipfile.ZipFile(out_3mf, "r") as zf:
                 ct = zf.read("[Content_Types].xml").decode("utf-8")
                 self.assertIn('Extension="xml"', ct)
+                cg_xml = zf.read("Metadata/custom_gcode_per_layer.xml").decode("utf-8")
+                self.assertIn("<custom_gcodes_per_layer>", cg_xml)
+                self.assertIn('<mode value="MultiExtruder"/>', cg_xml)
                 ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
                 root_m = ET.fromstring(zf.read("3D/3dmodel.model"))
                 self.assertEqual(len(root_m.findall("m:build/m:item", ns)), 4)
@@ -2071,12 +2077,15 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
     def test_multi_plate_world_origin_offsets_and_sparse_plate_remapping(self) -> None:
         from threemf_compiler import plate_world_origin
 
-        self.assertEqual(plate_world_origin(1, (180.0, 180.0)), (0.0, 0.0))
-        self.assertEqual(plate_world_origin(2, (180.0, 180.0)), (216.0, 0.0))
-        self.assertEqual(plate_world_origin(7, (180.0, 180.0)), (0.0, -216.0))
+        # OrcaSlicer PartPlateList grid: cols = ceil(sqrt(total_plates)), stride = 1.2x bed
+        self.assertEqual(plate_world_origin(1, (180.0, 180.0), total_plates=2), (0.0, 0.0))
+        self.assertEqual(plate_world_origin(2, (180.0, 180.0), total_plates=2), (216.0, 0.0))
+        self.assertEqual(plate_world_origin(3, (180.0, 180.0), total_plates=4), (0.0, -216.0))
+        self.assertEqual(plate_world_origin(7, (180.0, 180.0), total_plates=7), (0.0, -432.0))
 
-        # Sparse plate=1 and plate=3 should remap cleanly to dense plates 1 and 2
-        # with Plate 2 shifted by +bed_w*1.2 (+216mm) in both 3dmodel.model and model_settings.config
+        # Sparse plate=1 and plate=3 should remap cleanly to dense plates 1 and 2:
+        # 3dmodel.model <build><item> uses world XY (+216mm for Plate 2),
+        # while Metadata/model_settings.config <assemble_item> stays plate-local (90, 90).
         v1, f1 = make_box_mesh(0, 0, 0, 20, 20, 10)
         v2, f2 = make_box_mesh(0, 0, 0, 20, 20, 10)
         parts = [
@@ -2096,11 +2105,30 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
                 root_xml = zf.read("3D/3dmodel.model").decode("utf-8")
                 ms_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
 
-            # Plate 1 item sits at (90, 90); Plate 2 item sits at (90 + 216 = 306, 90)
+            # Plate 1 world item at (90, 90); Plate 2 world item at (90 + 216 = 306, 90)
             self.assertIn('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"', root_xml)
             self.assertIn('transform="1 0 0 0 1 0 0 0 1 306.00 90.00 0"', root_xml)
-            self.assertIn('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"', ms_xml)
-            self.assertIn('transform="1 0 0 0 1 0 0 0 1 306.00 90.00 0"', ms_xml)
+            # <assemble_item> in model_settings.config stays plate-local (90, 90)
+            self.assertEqual(ms_xml.count('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"'), 2)
+            self.assertNotIn("306.00", ms_xml)
+
+        # PrintPlateArrange keep_bed_xy + plate_origin_x on Plate 2 maps relative to Plate 2 center
+        v3, f3 = make_box_mesh(200, -10, 0, 220, 10, 10)  # center (210, 0) on plate_origin_x=200 -> local (100, 90)
+        parts_origin = [
+            MeshPartInput("P1Box", v1, f1, {"subtype": "normal_part", "plate": "1"}, part_id="P1"),
+            MeshPartInput(
+                "P2Box",
+                v3,
+                f3,
+                {"subtype": "normal_part", "plate": "2", "keep_bed_xy": "1", "plate_origin_x": "200", "plate_origin_y": "0"},
+                part_id="P2",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "multiplate_origin.3mf"
+            meta = compile_orca_3mf(parts_origin, output_path=out_3mf, bed_size=(180.0, 180.0))
+            self.assertEqual(meta["assemblies"][1]["plate_xy_mm"], [100.0, 90.0])
+            self.assertEqual(meta["warnings"], [])
 
     def test_bulk_stl_handles_duplicate_names_and_spaces_via_aabb_matching(self) -> None:
         from unittest.mock import patch
@@ -2150,9 +2178,9 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(client, "fetch_studio_parts", return_value=parts_meta), patch.object(
                 client, "evaluate_studio_data", return_value=fs_data
-            ), patch.object(client, "export_studio_bulk_stl", return_value=bulk_stl) as mock_bulk, patch.object(
-                client, "export_part_stl"
-            ) as mock_single:
+            ), patch.object(client, "_try_bulk_gltf_export", return_value=None), patch.object(
+                client, "export_studio_bulk_stl", return_value=bulk_stl
+            ) as mock_bulk, patch.object(client, "export_part_stl") as mock_single:
                 bundle = client.export_studio_data("d1", "m", "m1", "e1", Path(tmp))
 
             self.assertTrue(bundle.used_bulk_stl)
@@ -2162,6 +2190,108 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
             # Verify each duplicate-named drum got its EXACT matching 3D mesh (not swapped!)
             verts_a, _ = read_stl_mesh(by_pid["P_DRUM_A"].stl_path)
             verts_b, _ = read_stl_mesh(by_pid["P_DRUM_B"].stl_path)
+            self.assertAlmostEqual(min(v[0] for v in verts_a), 50.0, places=3)
+            self.assertAlmostEqual(min(v[0] for v in verts_b), 100.0, places=3)
+
+    def test_bulk_gltf_export_maps_exact_part_ids_in_one_call(self) -> None:
+        import base64
+        import struct as _struct
+        from unittest.mock import patch
+        from onshape_client import OnshapeClient, StudioFSData
+
+        # Build a valid glTF 2.0 JSON with embedded base64 buffer in meters (Z-up)
+        # containing 3 parts including 2 duplicate-named "SUP_Drum_1" bodies.
+        specs_geom = [
+            ("P_SHUTTER", "outer shutter", (0.0, 0.0, 0.0, 40.0, 40.0, 20.0)),
+            ("P_DRUM_A", "SUP_Drum_1", (50.0, 0.0, 0.0, 60.0, 10.0, 12.0)),
+            ("P_DRUM_B", "SUP_Drum_1", (100.0, 0.0, 0.0, 110.0, 10.0, 15.0)),
+        ]
+        buf = bytearray()
+        buffer_views = []
+        accessors = []
+        meshes = []
+        nodes = []
+
+        for idx, (pid, name, bounds) in enumerate(specs_geom):
+            verts_mm, faces = make_box_mesh(*bounds)
+            # Positions in meters (float32 VEC3)
+            pos_off = len(buf)
+            for vx, vy, vz in verts_mm:
+                buf.extend(_struct.pack("<fff", vx / 1000.0, vy / 1000.0, vz / 1000.0))
+            pos_len = len(buf) - pos_off
+            pos_bv = len(buffer_views)
+            buffer_views.append({"buffer": 0, "byteOffset": pos_off, "byteLength": pos_len})
+            pos_acc = len(accessors)
+            accessors.append({"bufferView": pos_bv, "componentType": 5126, "count": len(verts_mm), "type": "VEC3"})
+
+            # Indices (uint16 SCALAR), padded to 4-byte boundary
+            idx_off = len(buf)
+            flat_idx = [i for tri in faces for i in tri]
+            buf.extend(_struct.pack(f"<{len(flat_idx)}H", *flat_idx))
+            idx_len = len(buf) - idx_off
+            while len(buf) % 4 != 0:
+                buf.append(0)
+            idx_bv = len(buffer_views)
+            buffer_views.append({"buffer": 0, "byteOffset": idx_off, "byteLength": idx_len})
+            idx_acc = len(accessors)
+            accessors.append({"bufferView": idx_bv, "componentType": 5123, "count": len(flat_idx), "type": "SCALAR"})
+
+            meshes.append({"primitives": [{"attributes": {"POSITION": pos_acc}, "indices": idx_acc, "mode": 4}]})
+            nodes.append(
+                {
+                    "name": name,
+                    "mesh": idx,
+                    "extensions": {"PTC_onshape_metadata": {"id": [pid]}},
+                }
+            )
+
+        gltf_doc = {
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0, 1, 2]}],
+            "nodes": nodes,
+            "meshes": meshes,
+            "accessors": accessors,
+            "bufferViews": buffer_views,
+            "buffers": [
+                {
+                    "byteLength": len(buf),
+                    "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(buf)).decode("ascii"),
+                }
+            ],
+        }
+
+        client = OnshapeClient(access_key="ak_test", secret_key="sk_test")
+        parts_meta = [
+            {"partId": "P_SHUTTER", "name": "outer shutter", "bodyType": "solid", "isHidden": False},
+            {"partId": "P_DRUM_A", "name": "SUP_Drum_1", "bodyType": "solid", "isHidden": False},
+            {"partId": "P_DRUM_B", "name": "SUP_Drum_1", "bodyType": "solid", "isHidden": False},
+        ]
+        fs_data = StudioFSData(
+            configs={
+                "P_SHUTTER": {"subtype": "normal_part"},
+                "P_DRUM_A": {"subtype": "normal_part", "orca_support_role": "smart_drum", "orca_parent_id": "P_SHUTTER"},
+                "P_DRUM_B": {"subtype": "normal_part", "orca_support_role": "smart_drum", "orca_parent_id": "P_SHUTTER"},
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(client, "fetch_studio_parts", return_value=parts_meta), patch.object(
+                client, "evaluate_studio_data", return_value=fs_data
+            ), patch.object(client, "export_studio_gltf", return_value=gltf_doc) as mock_gltf, patch.object(
+                client, "export_studio_bulk_stl"
+            ) as mock_bulk_stl, patch.object(client, "export_part_stl") as mock_single:
+                bundle = client.export_studio_data("d1", "m", "m1", "e1", Path(tmp))
+
+            self.assertTrue(bundle.used_bulk_stl)
+            mock_gltf.assert_called_once()
+            mock_bulk_stl.assert_not_called()
+            mock_single.assert_not_called()
+            by_pid = {p.part_id: p for p in bundle.parts}
+            verts_s, _ = read_stl_mesh(by_pid["P_SHUTTER"].stl_path)
+            verts_a, _ = read_stl_mesh(by_pid["P_DRUM_A"].stl_path)
+            verts_b, _ = read_stl_mesh(by_pid["P_DRUM_B"].stl_path)
+            self.assertAlmostEqual(max(v[0] for v in verts_s), 40.0, places=3)
             self.assertAlmostEqual(min(v[0] for v in verts_a), 50.0, places=3)
             self.assertAlmostEqual(min(v[0] for v in verts_b), 100.0, places=3)
 

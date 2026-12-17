@@ -783,6 +783,8 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
                     if (definition.preserveBedXY == true)
                     {
                         patch["keep_bed_xy"] = "1";
+                        patch["plate_origin_x"] = toString(roundToPrecision(plateCenterX / millimeter, 4));
+                        patch["plate_origin_y"] = "0";
                     }
                     if (size(patch) > 0)
                     {
@@ -824,7 +826,11 @@ export const printPlateArrange = defineFeature(function(context is Context, id i
                     var tagTargets = (size(groups[m.gIdx].primaryBodies) > 0)
                         ? qUnion(groups[m.gIdx].primaryBodies)
                         : m.groundQ;
-                    mergeAndSetOrcaConfig(context, tagTargets, { "keep_bed_xy" : "1" });
+                    mergeAndSetOrcaConfig(context, tagTargets, {
+                        "keep_bed_xy" : "1",
+                        "plate_origin_x" : "0",
+                        "plate_origin_y" : "0"
+                    });
                 }
             }
             platePlacements[1] = groupMetrics;

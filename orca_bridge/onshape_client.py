@@ -17,9 +17,11 @@ from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 import gzip
 import json
+import math
 import os
 from pathlib import Path
 import re
+import struct
 import threading
 import time
 from typing import Any
@@ -808,6 +810,156 @@ class OnshapeClient:
         dest_path.write_bytes(resp.content)
         return dest_path
 
+    def export_studio_gltf(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        *,
+        configuration: str = "",
+        angle_tolerance: float = 0.08,
+        chord_tolerance: float = 0.02,
+    ) -> dict[str, Any]:
+        """Export all visible Part Studio meshes in a single glTF 2.0 API call with exact partIds."""
+        did, _, mid, eid = validate_onshape_target(did, "m", mid, eid)
+        params: dict[str, Any] = {
+            "angleTolerance": angle_tolerance,
+            "chordTolerance": chord_tolerance,
+        }
+        if configuration:
+            params["configuration"] = configuration
+
+        resp = self._request(
+            "GET",
+            f"/api/v6/partstudios/d/{did}/m/{mid}/e/{eid}/gltf",
+            params=params,
+            headers={
+                "Accept": "application/json, model/gltf+json, */*",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise RuntimeError("Unexpected non-object glTF response from Onshape.")
+        return data
+
+    def _try_bulk_gltf_export(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        active_specs: list[dict[str, Any]],
+        stl_dir: Path,
+        *,
+        configuration: str,
+        angle_tolerance: float,
+        chord_tolerance: float,
+    ) -> list[ExportedPart] | None:
+        """Export all Part Studio parts in 1 API call via glTF 2.0 (exact PTC_onshape_metadata.id).
+
+        Onshape's `/partstudios/.../stl?grouping=true` merges all parts into a single `solid Mesh`,
+        whereas `/partstudios/.../gltf` returns one binary-buffered mesh per part tagged with its
+        exact Onshape `partId` (handling duplicate names like 28x `SUP_Drum_1` with zero ambiguity).
+        Falls back cleanly to per-part binary STL only for any part_id absent from the glTF.
+        """
+        try:
+            gltf_doc = self.export_studio_gltf(
+                did,
+                mid,
+                eid,
+                configuration=configuration,
+                angle_tolerance=angle_tolerance,
+                chord_tolerance=chord_tolerance,
+            )
+        except Exception:
+            return None
+
+        gltf_meshes = parse_onshape_gltf_meshes(gltf_doc)
+        if not gltf_meshes:
+            return None
+
+        matched_specs: list[tuple[int, dict[str, Any], list[tuple[float, float, float]], list[tuple[int, int, int]]]] = []
+        missing_specs: list[tuple[int, dict[str, Any]]] = []
+        for idx, spec in enumerate(active_specs, start=1):
+            pid = spec["part_id"]
+            mesh = gltf_meshes.get(pid)
+            if mesh is None and spec.get("fallback_part_id"):
+                mesh = gltf_meshes.get(str(spec["fallback_part_id"]))
+            if mesh is not None and mesh[0] and mesh[1]:
+                matched_specs.append((idx, spec, mesh[0], mesh[1]))
+            else:
+                missing_specs.append((idx, spec))
+
+        if not matched_specs:
+            return None
+
+        write_bin = _resolve_threemf_symbol("write_binary_stl")
+        stl_dir.mkdir(parents=True, exist_ok=True)
+        exported_by_idx: dict[int, ExportedPart] = {}
+
+        for idx, spec, verts, faces in matched_specs:
+            safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
+            stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
+            write_bin(stl_path, verts, faces)
+            exported_by_idx[idx] = ExportedPart(
+                part_id=spec["part_id"],
+                name=spec["name"],
+                stl_path=stl_path,
+                orca_config=spec["orca_config"],
+            )
+
+        if missing_specs:
+            def _download_missing(idx: int, spec: dict[str, Any]) -> tuple[int, ExportedPart]:
+                safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
+                stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
+                try:
+                    self.export_part_stl(
+                        did,
+                        mid,
+                        eid,
+                        spec["part_id"],
+                        stl_path,
+                        configuration=configuration,
+                        angle_tolerance=angle_tolerance,
+                        chord_tolerance=chord_tolerance,
+                    )
+                except Exception:
+                    fb_pid = spec.get("fallback_part_id")
+                    if not fb_pid:
+                        raise
+                    self.export_part_stl(
+                        did,
+                        mid,
+                        eid,
+                        fb_pid,
+                        stl_path,
+                        configuration=configuration,
+                        angle_tolerance=angle_tolerance,
+                        chord_tolerance=chord_tolerance,
+                    )
+                return (
+                    idx,
+                    ExportedPart(
+                        part_id=spec["part_id"],
+                        name=spec["name"],
+                        stl_path=stl_path,
+                        orca_config=spec["orca_config"],
+                    ),
+                )
+
+            max_workers = min(6, len(missing_specs))
+            if max_workers <= 1:
+                idx_m, part_m = _download_missing(*missing_specs[0])
+                exported_by_idx[idx_m] = part_m
+            else:
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(_download_missing, idx_m, spec_m) for idx_m, spec_m in missing_specs]
+                    for fut in futures:
+                        idx_m, part_m = fut.result()
+                        exported_by_idx[idx_m] = part_m
+
+        return [exported_by_idx[i] for i in range(1, len(active_specs) + 1)]
+
     def export_studio_bulk_stl(
         self,
         did: str,
@@ -1212,7 +1364,7 @@ class OnshapeClient:
         used_bulk_stl = False
 
         if len(active_specs) >= 2:
-            bulk_res = self._try_bulk_stl_export(
+            bulk_res = self._try_bulk_gltf_export(
                 did,
                 mid,
                 eid,
@@ -1221,8 +1373,19 @@ class OnshapeClient:
                 configuration=configuration,
                 angle_tolerance=angle_tolerance,
                 chord_tolerance=chord_tolerance,
-                bboxes=studio_fs.bboxes,
             )
+            if bulk_res is None:
+                bulk_res = self._try_bulk_stl_export(
+                    did,
+                    mid,
+                    eid,
+                    active_specs,
+                    stl_dir,
+                    configuration=configuration,
+                    angle_tolerance=angle_tolerance,
+                    chord_tolerance=chord_tolerance,
+                    bboxes=studio_fs.bboxes,
+                )
             if bulk_res is not None:
                 exported = bulk_res
                 used_bulk_stl = True
@@ -1500,3 +1663,223 @@ def decode_fs_studio_data(node: Any, *, parse_extra: bool = False) -> StudioFSDa
 def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
     """Decode evaluateFeatureScript result (legacy or structured) into {transientId: {orca_key: value}}."""
     return decode_fs_studio_data(node, parse_extra=True).configs
+
+
+_GLTF_COMP_FMT: dict[int, tuple[str, int]] = {
+    5120: ("b", 1),
+    5121: ("B", 1),
+    5122: ("h", 2),
+    5123: ("H", 2),
+    5125: ("I", 4),
+    5126: ("f", 4),
+}
+_GLTF_TYPE_NCOMP: dict[str, int] = {
+    "SCALAR": 1,
+    "VEC2": 2,
+    "VEC3": 3,
+    "VEC4": 4,
+}
+
+
+def _gltf_apply_node_matrix(
+    verts: list[tuple[float, float, float]],
+    mat: list[float],
+) -> list[tuple[float, float, float]]:
+    """Apply a glTF 4x4 column-major affine matrix to (x, y, z) vertices."""
+    m0, m1, m2, _, m4, m5, m6, _, m8, m9, m10, _, m12, m13, m14, _ = mat
+    return [
+        (
+            m0 * x + m4 * y + m8 * z + m12,
+            m1 * x + m5 * y + m9 * z + m13,
+            m2 * x + m6 * y + m10 * z + m14,
+        )
+        for x, y, z in verts
+    ]
+
+
+def _gltf_trs_to_matrix(node: dict[str, Any]) -> list[float] | None:
+    """Return a 4x4 column-major matrix if a glTF node defines matrix or TRS, else None."""
+    raw_mat = node.get("matrix")
+    if isinstance(raw_mat, list) and len(raw_mat) == 16:
+        return [float(v) for v in raw_mat]
+
+    t = node.get("translation")
+    r = node.get("rotation")
+    s = node.get("scale")
+    if not t and not r and not s:
+        return None
+
+    tx, ty, tz = (float(t[0]), float(t[1]), float(t[2])) if isinstance(t, list) and len(t) == 3 else (0.0, 0.0, 0.0)
+    sx, sy, sz = (float(s[0]), float(s[1]), float(s[2])) if isinstance(s, list) and len(s) == 3 else (1.0, 1.0, 1.0)
+    if isinstance(r, list) and len(r) == 4:
+        qx, qy, qz, qw = float(r[0]), float(r[1]), float(r[2]), float(r[3])
+    else:
+        qx, qy, qz, qw = 0.0, 0.0, 0.0, 1.0
+
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+
+    return [
+        (1.0 - 2.0 * (yy + zz)) * sx,
+        (2.0 * (xy + wz)) * sx,
+        (2.0 * (xz - wy)) * sx,
+        0.0,
+        (2.0 * (xy - wz)) * sy,
+        (1.0 - 2.0 * (xx + zz)) * sy,
+        (2.0 * (yz + wx)) * sy,
+        0.0,
+        (2.0 * (xz + wy)) * sz,
+        (2.0 * (yz - wx)) * sz,
+        (1.0 - 2.0 * (xx + yy)) * sz,
+        0.0,
+        tx,
+        ty,
+        tz,
+        1.0,
+    ]
+
+
+def _gltf_mat_mul(a: list[float], b: list[float]) -> list[float]:
+    """Multiply two 4x4 column-major matrices (a @ b)."""
+    out = [0.0] * 16
+    for col in range(4):
+        for row in range(4):
+            out[col * 4 + row] = (
+                a[0 * 4 + row] * b[col * 4 + 0]
+                + a[1 * 4 + row] * b[col * 4 + 1]
+                + a[2 * 4 + row] * b[col * 4 + 2]
+                + a[3 * 4 + row] * b[col * 4 + 3]
+            )
+    return out
+
+
+def parse_onshape_gltf_meshes(
+    gltf_doc: dict[str, Any],
+) -> dict[str, tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]]:
+    """Parse an Onshape Part Studio glTF 2.0 JSON into {partId: (vertices_mm, faces)}.
+
+    Onshape Part Studio glTF stores Z-up coordinates in meters with embedded base64
+    binary buffers and tags each node with `extensions.PTC_onshape_metadata.id = [partId]`.
+    Pure-stdlib implementation (no numpy/trimesh) for OrcaSlicer plugin bundling.
+    """
+    if not isinstance(gltf_doc, dict):
+        return {}
+
+    nodes = gltf_doc.get("nodes") or []
+    meshes = gltf_doc.get("meshes") or []
+    buffers_meta = gltf_doc.get("buffers") or []
+    buffer_views = gltf_doc.get("bufferViews") or []
+    accessors = gltf_doc.get("accessors") or []
+    if not nodes or not meshes or not buffers_meta or not buffer_views or not accessors:
+        return {}
+
+    decoded_buffers: list[bytes] = []
+    for buf in buffers_meta:
+        uri = str(buf.get("uri") or "")
+        if not uri.startswith("data:") or "," not in uri:
+            return {}
+        try:
+            decoded_buffers.append(base64.b64decode(uri.split(",", 1)[1]))
+        except Exception:
+            return {}
+
+    def _read_accessor(acc_idx: int) -> list[Any]:
+        acc = accessors[acc_idx]
+        bv = buffer_views[acc["bufferView"]]
+        raw = decoded_buffers[bv["buffer"]]
+        base_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        stride = bv.get("byteStride")
+        fch, comp_sz = _GLTF_COMP_FMT[int(acc["componentType"])]
+        ncomp = _GLTF_TYPE_NCOMP[str(acc["type"])]
+        count = int(acc["count"])
+        elem_sz = comp_sz * ncomp
+        step = int(stride) if stride else elem_sz
+        if base_off < 0 or (count > 0 and base_off + (count - 1) * step + elem_sz > len(raw)):
+            raise ValueError("glTF accessor out of buffer bounds")
+        if step == elem_sz:
+            vals = struct.unpack_from(f"<{count * ncomp}{fch}", raw, base_off)
+            if ncomp == 1:
+                return list(vals)
+            return [vals[i : i + ncomp] for i in range(0, len(vals), ncomp)]
+        out: list[Any] = []
+        for i in range(count):
+            vals = struct.unpack_from(f"<{ncomp}{fch}", raw, base_off + i * step)
+            out.append(vals[0] if ncomp == 1 else vals)
+        return out
+
+    result: dict[str, tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]] = {}
+
+    def _visit(node_idx: int, parent_mat: list[float] | None, inherited_pid: str) -> None:
+        if node_idx < 0 or node_idx >= len(nodes):
+            return
+        node = nodes[node_idx]
+        local_mat = _gltf_trs_to_matrix(node)
+        if parent_mat is not None and local_mat is not None:
+            world_mat: list[float] | None = _gltf_mat_mul(parent_mat, local_mat)
+        elif local_mat is not None:
+            world_mat = local_mat
+        else:
+            world_mat = parent_mat
+
+        pid = inherited_pid
+        meta_ext = (node.get("extensions") or {}).get("PTC_onshape_metadata") or {}
+        raw_ids = meta_ext.get("id")
+        if isinstance(raw_ids, list) and raw_ids:
+            pid = str(raw_ids[0] or "").strip() or pid
+        elif isinstance(raw_ids, str) and raw_ids.strip():
+            pid = raw_ids.strip()
+
+        mesh_idx = node.get("mesh")
+        if mesh_idx is not None and pid:
+            mesh = meshes[int(mesh_idx)]
+            verts_acc, faces_acc = result.setdefault(pid, ([], []))
+            for prim in mesh.get("primitives") or []:
+                mode = prim.get("mode", 4)
+                if mode != 4:
+                    continue
+                attrs = prim.get("attributes") or {}
+                if "POSITION" not in attrs:
+                    continue
+                pos = _read_accessor(int(attrs["POSITION"]))
+                if not pos:
+                    continue
+                if world_mat is not None:
+                    pos = _gltf_apply_node_matrix(pos, world_mat)
+                base_v = len(verts_acc)
+                for vx, vy, vz in pos:
+                    if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+                        raise ValueError("Non-finite vertex in glTF mesh")
+                    verts_acc.append((vx * 1000.0, vy * 1000.0, vz * 1000.0))
+
+                n_local = len(pos)
+                if "indices" in prim:
+                    idxs = _read_accessor(int(prim["indices"]))
+                    for k in range(0, len(idxs) - 2, 3):
+                        i0, i1, i2 = int(idxs[k]), int(idxs[k + 1]), int(idxs[k + 2])
+                        if i0 < 0 or i1 < 0 or i2 < 0 or i0 >= n_local or i1 >= n_local or i2 >= n_local:
+                            raise ValueError("glTF triangle index out of range")
+                        faces_acc.append((base_v + i0, base_v + i1, base_v + i2))
+                else:
+                    for k in range(0, n_local - 2, 3):
+                        faces_acc.append((base_v + k, base_v + k + 1, base_v + k + 2))
+
+        for child_idx in node.get("children") or []:
+            _visit(int(child_idx), world_mat, pid)
+
+    try:
+        # Walk scene roots if present, otherwise all non-child nodes
+        scenes = gltf_doc.get("scenes") or []
+        scene_idx = int(gltf_doc.get("scene", 0)) if scenes else -1
+        if 0 <= scene_idx < len(scenes) and scenes[scene_idx].get("nodes"):
+            root_indices = [int(i) for i in scenes[scene_idx]["nodes"]]
+        else:
+            child_set = {int(c) for n in nodes for c in (n.get("children") or [])}
+            root_indices = [i for i in range(len(nodes)) if i not in child_set]
+
+        for r_idx in root_indices:
+            _visit(r_idx, None, "")
+    except Exception:
+        return {}
+
+    return result

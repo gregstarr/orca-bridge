@@ -118,8 +118,11 @@ RESERVED_CONFIG_KEYS = frozenset(
         "plate",
         "copies",
         "keep_bed_xy",
+        "plate_origin_x",
+        "plate_origin_y",
     }
 )
+THREEMF_SCHEMA_VERSION = "v3"
 _TEXT_LABEL_KEYS = frozenset(
     {
         "name",
@@ -172,6 +175,7 @@ class CompiledAssembly:
     plate_id: int = 1
     copies: int = 1
     keep_bed_xy: bool = False
+    plate_origin_xy: tuple[float, float] | None = None
 
 
 def read_stl_mesh(stl_path: Path) -> tuple[list[Vertex], list[Triangle]]:
@@ -928,9 +932,22 @@ def _finalize_assembly_routing(
 
     keep_bed_xy = any(_is_truthy(cfg.get("keep_bed_xy")) for cfg in source_cfgs)
 
+    plate_origin_xy: tuple[float, float] | None = None
+    for cfg in source_cfgs:
+        if cfg.get("plate_origin_x") not in (None, "") or cfg.get("plate_origin_y") not in (None, ""):
+            try:
+                ox = float(str(cfg.get("plate_origin_x") or "0").strip())
+                oy = float(str(cfg.get("plate_origin_y") or "0").strip())
+                if math.isfinite(ox) and math.isfinite(oy):
+                    plate_origin_xy = (ox, oy)
+                    break
+            except ValueError:
+                pass
+
     asm.plate_id = plate_id
     asm.copies = copies
     asm.keep_bed_xy = keep_bed_xy
+    asm.plate_origin_xy = plate_origin_xy
 
 
 def group_parts_into_assemblies(
@@ -1239,15 +1256,51 @@ def _pack_copy_footprint(
     return ((cand[0] + cand[2]) * 0.5, (cand[1] + cand[3]) * 0.5)
 
 
+def plate_world_origin(
+    plate_id: int,
+    bed_size: tuple[float, float],
+    total_plates: int = 1,
+) -> tuple[float, float]:
+    """Return OrcaSlicer/BambuStudio PartPlateList world (x, y) origin for a 1-based plate_id.
+
+    Matches OrcaSlicer's 2D plate-grid layout:
+      cols = ceil(sqrt(total_plates))
+      stride_x = bed_width * 1.2, stride_y = bed_depth * 1.2
+      origin = (col * stride_x, -row * stride_y)
+
+    Plate 1 sits at (0, 0); Plate 2 sits at (bed_w * 1.2, 0). Without this world offset
+    on 3D/3dmodel.model <build><item>, OrcaSlicer collapses all objects onto Plate 1
+    and rejects empty Plate 2+ when slicing.
+    """
+    idx = max(0, int(plate_id) - 1)
+    n_plates = max(int(total_plates), int(plate_id), 1)
+    if idx == 0 or n_plates <= 1:
+        return (0.0, 0.0)
+    cols = max(1, math.ceil(math.sqrt(n_plates)))
+    col = idx % cols
+    row = idx // cols
+    return (col * bed_size[0] * 1.2, -row * bed_size[1] * 1.2)
+
+
 def build_custom_gcode_per_layer_xml(
     pauses_by_plate: dict[int, list[dict[str, Any]]],
+    plate_extruder_counts: dict[int, int] | None = None,
 ) -> str:
-    """Build OrcaSlicer Metadata/custom_gcode_per_layer.xml for print pauses / custom layer G-code."""
+    """Build OrcaSlicer Metadata/custom_gcode_per_layer.xml for print pauses / custom layer G-code.
+
+    OrcaSlicer BBS_3MF_Importer requires:
+      - Root element <custom_gcodes_per_layer>
+      - Each <plate> containing <plate_info id="..."/>, <layer .../> entries, and <mode value="..."/>
+      - PausePrint: type="1", extra="<note>", gcode="pause_print"
+      - Custom G-code: type="4", extra="<gcode>", gcode="<gcode>"
+    """
     plate_blocks: list[str] = []
     for plate_id in sorted(pauses_by_plate.keys()):
         entries = pauses_by_plate[plate_id]
         if not entries:
             continue
+        ext_count = (plate_extruder_counts or {}).get(plate_id, 1)
+        mode_val = "MultiExtruder" if ext_count > 1 else "SingleExtruder"
         lines = [
             "  <plate>",
             f'    <plate_info id="{plate_id}"/>',
@@ -1258,24 +1311,24 @@ def build_custom_gcode_per_layer_xml(
             custom_gcode = str(entry.get("custom_gcode") or "").strip()
             if custom_gcode:
                 lines.append(
-                    f'    <layer top_z="{top_z:.2f}" type="3" extruder="0" color="" '
-                    f'extra="{_xml_attr(note)}" gcode="{_xml_attr(custom_gcode)}"/>'
+                    f'    <layer top_z="{top_z:.2f}" type="4" extruder="0" color="" '
+                    f'extra="{_xml_attr(custom_gcode)}" gcode="{_xml_attr(custom_gcode)}"/>'
                 )
             else:
                 lines.append(
                     f'    <layer top_z="{top_z:.2f}" type="1" extruder="0" color="" '
                     f'extra="{_xml_attr(note)}" gcode="pause_print"/>'
                 )
+        lines.append(f'    <mode value="{mode_val}"/>')
         lines.append("  </plate>")
         plate_blocks.append("\n".join(lines))
 
     return "\n".join(
         [
             '<?xml version="1.0" encoding="utf-8"?>',
-            "<custom_gcodes_per_print_plate>",
+            "<custom_gcodes_per_layer>",
             *plate_blocks,
-            '  <mode value="SingleAsMulti"/>',
-            "</custom_gcodes_per_print_plate>",
+            "</custom_gcodes_per_layer>",
             "",
         ]
     )
@@ -1480,25 +1533,6 @@ def build_model_settings_xml(
     )
 
 
-def plate_world_origin(
-    plate_id: int,
-    bed_size: tuple[float, float],
-    cols_per_row: int = 6,
-) -> tuple[float, float]:
-    """Return OrcaSlicer PartPlateList world (x, y) origin for a 1-based plate_id.
-
-    OrcaSlicer lays out multiple plates on a 2D global canvas with 1.2x bed-size stride
-    (+X across columns, -Y down rows). Plate 1 sits at (0, 0); Plate 2 sits at
-    (bed_w * 1.2, 0). Without this offset, headless `--slice 0` / `--slice 2` rejects
-    Plate 2 with exit -50 ('Nothing to be sliced').
-    """
-    idx = max(0, int(plate_id) - 1)
-    cols = max(1, int(cols_per_row))
-    col = idx % cols
-    row = idx // cols
-    return (col * bed_size[0] * 1.2, -row * bed_size[1] * 1.2)
-
-
 def compile_orca_3mf(
     parts: list[MeshPartInput],
     output_path: Path,
@@ -1587,6 +1621,7 @@ def compile_orca_3mf(
     assembly_instance_placements: list[list[tuple[float, float]]] = [[] for _ in assemblies]
     assembly_world_placements: list[list[tuple[float, float]]] = [[] for _ in assemblies]
     bed_w, bed_d = bed_size
+    total_plates = len(plate_asm_indices)
 
     for plate_id in sorted(plate_asm_indices.keys()):
         a_indices = plate_asm_indices[plate_id]
@@ -1603,6 +1638,20 @@ def compile_orca_3mf(
             p_shift_x = 0.0
             p_shift_y = 0.0
 
+        # Evaluate positive-quadrant bed coordinates consistently across all free keep_bed_xy
+        # assemblies on this plate (those without an explicit PrintPlateArrange plate_origin_xy)
+        # so parts on the same bed never split between [0..bed] and [-bed/2..+bed/2] frames.
+        free_keep_indices = [
+            i for i in a_indices if assemblies[i].keep_bed_xy and assemblies[i].plate_origin_xy is None
+        ]
+        plate_keep_already_in_bed = bool(free_keep_indices) and all(
+            asm_geom[i][0][0] >= -0.5
+            and asm_geom[i][0][1] >= -0.5
+            and asm_geom[i][0][3] <= bed_w + 0.5
+            and asm_geom[i][0][4] <= bed_d + 0.5
+            for i in free_keep_indices
+        )
+
         placed_rects: list[tuple[float, float, float, float]] = []
 
         # Place instance 0 for every assembly on this plate first
@@ -1610,13 +1659,10 @@ def compile_orca_3mf(
             asm = assemblies[i]
             asm_aabb, _, asm_cx, asm_cy, asm_w, asm_d = asm_geom[i]
             if asm.keep_bed_xy:
-                already_in_bed = (
-                    asm_aabb[0] >= -0.5
-                    and asm_aabb[1] >= -0.5
-                    and asm_aabb[3] <= bed_w + 0.5
-                    and asm_aabb[4] <= bed_d + 0.5
-                )
-                if already_in_bed:
+                if asm.plate_origin_xy is not None:
+                    px = plate_center[0] + (asm_cx - asm.plate_origin_xy[0])
+                    py = plate_center[1] + (asm_cy - asm.plate_origin_xy[1])
+                elif plate_keep_already_in_bed:
                     px, py = asm_cx, asm_cy
                 else:
                     px = plate_center[0] + asm_cx
@@ -1639,7 +1685,7 @@ def compile_orca_3mf(
                 assembly_instance_placements[i].append((cx, cy))
 
         # Convert plate-local coordinates into OrcaSlicer global plate-canvas coordinates
-        origin_x, origin_y = plate_world_origin(plate_id, bed_size)
+        origin_x, origin_y = plate_world_origin(plate_id, bed_size, total_plates=total_plates)
         for i in a_indices:
             assembly_world_placements[i] = [
                 (px + origin_x, py + origin_y) for (px, py) in assembly_instance_placements[i]
@@ -1801,6 +1847,7 @@ def compile_orca_3mf(
             )
 
         # Build model_settings.config & capture promoted object overrides + extruders
+        # (<assemble_item> stores plate-local XY; 3D/3dmodel.model <build><item> stores world XY)
         asm_overrides_out: list[dict[str, str]] = []
         asm_extruders_out: list[str] = []
         model_settings_xml = build_model_settings_xml(
@@ -1808,7 +1855,7 @@ def compile_orca_3mf(
             assembly_name=assembly_name,
             plate_center=plate_center,
             assemblies=assemblies,
-            assembly_instance_placements=assembly_world_placements,
+            assembly_instance_placements=assembly_instance_placements,
             cfg_cache=cfg_cache,
             assembly_overrides_out=asm_overrides_out,
             assembly_extruders_out=asm_extruders_out,
@@ -1918,7 +1965,28 @@ def compile_orca_3mf(
         zf.writestr("3D/_rels/3dmodel.model.rels", model_rels_xml)
         zf.writestr("Metadata/model_settings.config", model_settings_xml)
         if resolved_pauses:
-            custom_gcode_xml = build_custom_gcode_per_layer_xml(pauses_by_plate)
+            plate_ext_counts: dict[int, int] = {}
+            for pid_k, idxs_k in plate_asm_indices.items():
+                exts_k: set[int] = set()
+                for idx_a in idxs_k:
+                    try:
+                        exts_k.add(int(float(assemblies_summary[idx_a].get("extruder", "1"))))
+                    except ValueError:
+                        exts_k.add(1)
+                    for part in assemblies[idx_a].parts:
+                        ev = _get_cached_config(part, cfg_cache).get("extruder")
+                        if ev not in (None, "", "0"):
+                            try:
+                                ei = int(float(str(ev)))
+                                if ei >= 1:
+                                    exts_k.add(ei)
+                            except ValueError:
+                                pass
+                plate_ext_counts[pid_k] = max(exts_k) if exts_k else 1
+            custom_gcode_xml = build_custom_gcode_per_layer_xml(
+                pauses_by_plate,
+                plate_extruder_counts=plate_ext_counts,
+            )
             zf.writestr("Metadata/custom_gcode_per_layer.xml", custom_gcode_xml)
 
     # Summarize plates for API & UI
@@ -1994,9 +2062,11 @@ from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 import gzip
 import json
+import math
 import os
 from pathlib import Path
 import re
+import struct
 import threading
 import time
 from typing import Any
@@ -2785,6 +2855,156 @@ class OnshapeClient:
         dest_path.write_bytes(resp.content)
         return dest_path
 
+    def export_studio_gltf(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        *,
+        configuration: str = "",
+        angle_tolerance: float = 0.08,
+        chord_tolerance: float = 0.02,
+    ) -> dict[str, Any]:
+        """Export all visible Part Studio meshes in a single glTF 2.0 API call with exact partIds."""
+        did, _, mid, eid = validate_onshape_target(did, "m", mid, eid)
+        params: dict[str, Any] = {
+            "angleTolerance": angle_tolerance,
+            "chordTolerance": chord_tolerance,
+        }
+        if configuration:
+            params["configuration"] = configuration
+
+        resp = self._request(
+            "GET",
+            f"/api/v6/partstudios/d/{did}/m/{mid}/e/{eid}/gltf",
+            params=params,
+            headers={
+                "Accept": "application/json, model/gltf+json, */*",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        data = resp.json()
+        if not isinstance(data, dict):
+            raise RuntimeError("Unexpected non-object glTF response from Onshape.")
+        return data
+
+    def _try_bulk_gltf_export(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        active_specs: list[dict[str, Any]],
+        stl_dir: Path,
+        *,
+        configuration: str,
+        angle_tolerance: float,
+        chord_tolerance: float,
+    ) -> list[ExportedPart] | None:
+        """Export all Part Studio parts in 1 API call via glTF 2.0 (exact PTC_onshape_metadata.id).
+
+        Onshape's `/partstudios/.../stl?grouping=true` merges all parts into a single `solid Mesh`,
+        whereas `/partstudios/.../gltf` returns one binary-buffered mesh per part tagged with its
+        exact Onshape `partId` (handling duplicate names like 28x `SUP_Drum_1` with zero ambiguity).
+        Falls back cleanly to per-part binary STL only for any part_id absent from the glTF.
+        """
+        try:
+            gltf_doc = self.export_studio_gltf(
+                did,
+                mid,
+                eid,
+                configuration=configuration,
+                angle_tolerance=angle_tolerance,
+                chord_tolerance=chord_tolerance,
+            )
+        except Exception:
+            return None
+
+        gltf_meshes = parse_onshape_gltf_meshes(gltf_doc)
+        if not gltf_meshes:
+            return None
+
+        matched_specs: list[tuple[int, dict[str, Any], list[tuple[float, float, float]], list[tuple[int, int, int]]]] = []
+        missing_specs: list[tuple[int, dict[str, Any]]] = []
+        for idx, spec in enumerate(active_specs, start=1):
+            pid = spec["part_id"]
+            mesh = gltf_meshes.get(pid)
+            if mesh is None and spec.get("fallback_part_id"):
+                mesh = gltf_meshes.get(str(spec["fallback_part_id"]))
+            if mesh is not None and mesh[0] and mesh[1]:
+                matched_specs.append((idx, spec, mesh[0], mesh[1]))
+            else:
+                missing_specs.append((idx, spec))
+
+        if not matched_specs:
+            return None
+
+        write_bin = _resolve_threemf_symbol("write_binary_stl")
+        stl_dir.mkdir(parents=True, exist_ok=True)
+        exported_by_idx: dict[int, ExportedPart] = {}
+
+        for idx, spec, verts, faces in matched_specs:
+            safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
+            stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
+            write_bin(stl_path, verts, faces)
+            exported_by_idx[idx] = ExportedPart(
+                part_id=spec["part_id"],
+                name=spec["name"],
+                stl_path=stl_path,
+                orca_config=spec["orca_config"],
+            )
+
+        if missing_specs:
+            def _download_missing(idx: int, spec: dict[str, Any]) -> tuple[int, ExportedPart]:
+                safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
+                stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
+                try:
+                    self.export_part_stl(
+                        did,
+                        mid,
+                        eid,
+                        spec["part_id"],
+                        stl_path,
+                        configuration=configuration,
+                        angle_tolerance=angle_tolerance,
+                        chord_tolerance=chord_tolerance,
+                    )
+                except Exception:
+                    fb_pid = spec.get("fallback_part_id")
+                    if not fb_pid:
+                        raise
+                    self.export_part_stl(
+                        did,
+                        mid,
+                        eid,
+                        fb_pid,
+                        stl_path,
+                        configuration=configuration,
+                        angle_tolerance=angle_tolerance,
+                        chord_tolerance=chord_tolerance,
+                    )
+                return (
+                    idx,
+                    ExportedPart(
+                        part_id=spec["part_id"],
+                        name=spec["name"],
+                        stl_path=stl_path,
+                        orca_config=spec["orca_config"],
+                    ),
+                )
+
+            max_workers = min(6, len(missing_specs))
+            if max_workers <= 1:
+                idx_m, part_m = _download_missing(*missing_specs[0])
+                exported_by_idx[idx_m] = part_m
+            else:
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [pool.submit(_download_missing, idx_m, spec_m) for idx_m, spec_m in missing_specs]
+                    for fut in futures:
+                        idx_m, part_m = fut.result()
+                        exported_by_idx[idx_m] = part_m
+
+        return [exported_by_idx[i] for i in range(1, len(active_specs) + 1)]
+
     def export_studio_bulk_stl(
         self,
         did: str,
@@ -3189,7 +3409,7 @@ class OnshapeClient:
         used_bulk_stl = False
 
         if len(active_specs) >= 2:
-            bulk_res = self._try_bulk_stl_export(
+            bulk_res = self._try_bulk_gltf_export(
                 did,
                 mid,
                 eid,
@@ -3198,8 +3418,19 @@ class OnshapeClient:
                 configuration=configuration,
                 angle_tolerance=angle_tolerance,
                 chord_tolerance=chord_tolerance,
-                bboxes=studio_fs.bboxes,
             )
+            if bulk_res is None:
+                bulk_res = self._try_bulk_stl_export(
+                    did,
+                    mid,
+                    eid,
+                    active_specs,
+                    stl_dir,
+                    configuration=configuration,
+                    angle_tolerance=angle_tolerance,
+                    chord_tolerance=chord_tolerance,
+                    bboxes=studio_fs.bboxes,
+                )
             if bulk_res is not None:
                 exported = bulk_res
                 used_bulk_stl = True
@@ -3478,6 +3709,226 @@ def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
     """Decode evaluateFeatureScript result (legacy or structured) into {transientId: {orca_key: value}}."""
     return decode_fs_studio_data(node, parse_extra=True).configs
 
+
+_GLTF_COMP_FMT: dict[int, tuple[str, int]] = {
+    5120: ("b", 1),
+    5121: ("B", 1),
+    5122: ("h", 2),
+    5123: ("H", 2),
+    5125: ("I", 4),
+    5126: ("f", 4),
+}
+_GLTF_TYPE_NCOMP: dict[str, int] = {
+    "SCALAR": 1,
+    "VEC2": 2,
+    "VEC3": 3,
+    "VEC4": 4,
+}
+
+
+def _gltf_apply_node_matrix(
+    verts: list[tuple[float, float, float]],
+    mat: list[float],
+) -> list[tuple[float, float, float]]:
+    """Apply a glTF 4x4 column-major affine matrix to (x, y, z) vertices."""
+    m0, m1, m2, _, m4, m5, m6, _, m8, m9, m10, _, m12, m13, m14, _ = mat
+    return [
+        (
+            m0 * x + m4 * y + m8 * z + m12,
+            m1 * x + m5 * y + m9 * z + m13,
+            m2 * x + m6 * y + m10 * z + m14,
+        )
+        for x, y, z in verts
+    ]
+
+
+def _gltf_trs_to_matrix(node: dict[str, Any]) -> list[float] | None:
+    """Return a 4x4 column-major matrix if a glTF node defines matrix or TRS, else None."""
+    raw_mat = node.get("matrix")
+    if isinstance(raw_mat, list) and len(raw_mat) == 16:
+        return [float(v) for v in raw_mat]
+
+    t = node.get("translation")
+    r = node.get("rotation")
+    s = node.get("scale")
+    if not t and not r and not s:
+        return None
+
+    tx, ty, tz = (float(t[0]), float(t[1]), float(t[2])) if isinstance(t, list) and len(t) == 3 else (0.0, 0.0, 0.0)
+    sx, sy, sz = (float(s[0]), float(s[1]), float(s[2])) if isinstance(s, list) and len(s) == 3 else (1.0, 1.0, 1.0)
+    if isinstance(r, list) and len(r) == 4:
+        qx, qy, qz, qw = float(r[0]), float(r[1]), float(r[2]), float(r[3])
+    else:
+        qx, qy, qz, qw = 0.0, 0.0, 0.0, 1.0
+
+    xx, yy, zz = qx * qx, qy * qy, qz * qz
+    xy, xz, yz = qx * qy, qx * qz, qy * qz
+    wx, wy, wz = qw * qx, qw * qy, qw * qz
+
+    return [
+        (1.0 - 2.0 * (yy + zz)) * sx,
+        (2.0 * (xy + wz)) * sx,
+        (2.0 * (xz - wy)) * sx,
+        0.0,
+        (2.0 * (xy - wz)) * sy,
+        (1.0 - 2.0 * (xx + zz)) * sy,
+        (2.0 * (yz + wx)) * sy,
+        0.0,
+        (2.0 * (xz + wy)) * sz,
+        (2.0 * (yz - wx)) * sz,
+        (1.0 - 2.0 * (xx + yy)) * sz,
+        0.0,
+        tx,
+        ty,
+        tz,
+        1.0,
+    ]
+
+
+def _gltf_mat_mul(a: list[float], b: list[float]) -> list[float]:
+    """Multiply two 4x4 column-major matrices (a @ b)."""
+    out = [0.0] * 16
+    for col in range(4):
+        for row in range(4):
+            out[col * 4 + row] = (
+                a[0 * 4 + row] * b[col * 4 + 0]
+                + a[1 * 4 + row] * b[col * 4 + 1]
+                + a[2 * 4 + row] * b[col * 4 + 2]
+                + a[3 * 4 + row] * b[col * 4 + 3]
+            )
+    return out
+
+
+def parse_onshape_gltf_meshes(
+    gltf_doc: dict[str, Any],
+) -> dict[str, tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]]:
+    """Parse an Onshape Part Studio glTF 2.0 JSON into {partId: (vertices_mm, faces)}.
+
+    Onshape Part Studio glTF stores Z-up coordinates in meters with embedded base64
+    binary buffers and tags each node with `extensions.PTC_onshape_metadata.id = [partId]`.
+    Pure-stdlib implementation (no numpy/trimesh) for OrcaSlicer plugin bundling.
+    """
+    if not isinstance(gltf_doc, dict):
+        return {}
+
+    nodes = gltf_doc.get("nodes") or []
+    meshes = gltf_doc.get("meshes") or []
+    buffers_meta = gltf_doc.get("buffers") or []
+    buffer_views = gltf_doc.get("bufferViews") or []
+    accessors = gltf_doc.get("accessors") or []
+    if not nodes or not meshes or not buffers_meta or not buffer_views or not accessors:
+        return {}
+
+    decoded_buffers: list[bytes] = []
+    for buf in buffers_meta:
+        uri = str(buf.get("uri") or "")
+        if not uri.startswith("data:") or "," not in uri:
+            return {}
+        try:
+            decoded_buffers.append(base64.b64decode(uri.split(",", 1)[1]))
+        except Exception:
+            return {}
+
+    def _read_accessor(acc_idx: int) -> list[Any]:
+        acc = accessors[acc_idx]
+        bv = buffer_views[acc["bufferView"]]
+        raw = decoded_buffers[bv["buffer"]]
+        base_off = int(bv.get("byteOffset", 0)) + int(acc.get("byteOffset", 0))
+        stride = bv.get("byteStride")
+        fch, comp_sz = _GLTF_COMP_FMT[int(acc["componentType"])]
+        ncomp = _GLTF_TYPE_NCOMP[str(acc["type"])]
+        count = int(acc["count"])
+        elem_sz = comp_sz * ncomp
+        step = int(stride) if stride else elem_sz
+        if base_off < 0 or (count > 0 and base_off + (count - 1) * step + elem_sz > len(raw)):
+            raise ValueError("glTF accessor out of buffer bounds")
+        if step == elem_sz:
+            vals = struct.unpack_from(f"<{count * ncomp}{fch}", raw, base_off)
+            if ncomp == 1:
+                return list(vals)
+            return [vals[i : i + ncomp] for i in range(0, len(vals), ncomp)]
+        out: list[Any] = []
+        for i in range(count):
+            vals = struct.unpack_from(f"<{ncomp}{fch}", raw, base_off + i * step)
+            out.append(vals[0] if ncomp == 1 else vals)
+        return out
+
+    result: dict[str, tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]] = {}
+
+    def _visit(node_idx: int, parent_mat: list[float] | None, inherited_pid: str) -> None:
+        if node_idx < 0 or node_idx >= len(nodes):
+            return
+        node = nodes[node_idx]
+        local_mat = _gltf_trs_to_matrix(node)
+        if parent_mat is not None and local_mat is not None:
+            world_mat: list[float] | None = _gltf_mat_mul(parent_mat, local_mat)
+        elif local_mat is not None:
+            world_mat = local_mat
+        else:
+            world_mat = parent_mat
+
+        pid = inherited_pid
+        meta_ext = (node.get("extensions") or {}).get("PTC_onshape_metadata") or {}
+        raw_ids = meta_ext.get("id")
+        if isinstance(raw_ids, list) and raw_ids:
+            pid = str(raw_ids[0] or "").strip() or pid
+        elif isinstance(raw_ids, str) and raw_ids.strip():
+            pid = raw_ids.strip()
+
+        mesh_idx = node.get("mesh")
+        if mesh_idx is not None and pid:
+            mesh = meshes[int(mesh_idx)]
+            verts_acc, faces_acc = result.setdefault(pid, ([], []))
+            for prim in mesh.get("primitives") or []:
+                mode = prim.get("mode", 4)
+                if mode != 4:
+                    continue
+                attrs = prim.get("attributes") or {}
+                if "POSITION" not in attrs:
+                    continue
+                pos = _read_accessor(int(attrs["POSITION"]))
+                if not pos:
+                    continue
+                if world_mat is not None:
+                    pos = _gltf_apply_node_matrix(pos, world_mat)
+                base_v = len(verts_acc)
+                for vx, vy, vz in pos:
+                    if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+                        raise ValueError("Non-finite vertex in glTF mesh")
+                    verts_acc.append((vx * 1000.0, vy * 1000.0, vz * 1000.0))
+
+                n_local = len(pos)
+                if "indices" in prim:
+                    idxs = _read_accessor(int(prim["indices"]))
+                    for k in range(0, len(idxs) - 2, 3):
+                        i0, i1, i2 = int(idxs[k]), int(idxs[k + 1]), int(idxs[k + 2])
+                        if i0 < 0 or i1 < 0 or i2 < 0 or i0 >= n_local or i1 >= n_local or i2 >= n_local:
+                            raise ValueError("glTF triangle index out of range")
+                        faces_acc.append((base_v + i0, base_v + i1, base_v + i2))
+                else:
+                    for k in range(0, n_local - 2, 3):
+                        faces_acc.append((base_v + k, base_v + k + 1, base_v + k + 2))
+
+        for child_idx in node.get("children") or []:
+            _visit(int(child_idx), world_mat, pid)
+
+    try:
+        # Walk scene roots if present, otherwise all non-child nodes
+        scenes = gltf_doc.get("scenes") or []
+        scene_idx = int(gltf_doc.get("scene", 0)) if scenes else -1
+        if 0 <= scene_idx < len(scenes) and scenes[scene_idx].get("nodes"):
+            root_indices = [int(i) for i in scenes[scene_idx]["nodes"]]
+        else:
+            child_set = {int(c) for n in nodes for c in (n.get("children") or [])}
+            root_indices = [i for i in range(len(nodes)) if i not in child_set]
+
+        for r_idx in root_indices:
+            _visit(r_idx, None, "")
+    except Exception:
+        return {}
+
+    return result
+
 # ============================================================================
 # 3. Onshape Part Studio URL parser (orca_bridge/send_to_orca.py)
 # ============================================================================
@@ -3629,7 +4080,7 @@ def _compute_plugin_cache_key(
 ) -> str:
     """Short deterministic hash isolating cache dirs by config, bed size, and STL tolerances."""
     raw = (
-        f"v2|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v3|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
@@ -3854,16 +4305,18 @@ def _parse_pause_layer_elem(layer: ET.Element, plate_id: int) -> dict[str, Any]:
         top_z = round(float(raw_z), 3)
     except ValueError:
         top_z = 0.0
+    layer_type = layer.attrib.get("type", "1")
     gcode = layer.attrib.get("gcode", "pause_print")
-    note = layer.attrib.get("extra", "") or ("Print pause" if gcode == "pause_print" else "Custom G-code")
+    is_custom = (layer_type != "1") and (gcode not in ("pause_print", "PAUSE"))
+    note = layer.attrib.get("extra", "") or ("Custom G-code" if is_custom else "Print pause")
     return {
         "plate_id": plate_id,
         "top_z_mm": top_z,
-        "type": layer.attrib.get("type", "1"),
+        "type": layer_type,
         "extruder": layer.attrib.get("extruder", "0"),
         "note": note,
         "gcode": gcode,
-        "is_custom_gcode": gcode != "pause_print",
+        "is_custom_gcode": is_custom,
     }
 
 

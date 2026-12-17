@@ -85,8 +85,11 @@ RESERVED_CONFIG_KEYS = frozenset(
         "plate",
         "copies",
         "keep_bed_xy",
+        "plate_origin_x",
+        "plate_origin_y",
     }
 )
+THREEMF_SCHEMA_VERSION = "v3"
 _TEXT_LABEL_KEYS = frozenset(
     {
         "name",
@@ -139,6 +142,7 @@ class CompiledAssembly:
     plate_id: int = 1
     copies: int = 1
     keep_bed_xy: bool = False
+    plate_origin_xy: tuple[float, float] | None = None
 
 
 def read_stl_mesh(stl_path: Path) -> tuple[list[Vertex], list[Triangle]]:
@@ -895,9 +899,22 @@ def _finalize_assembly_routing(
 
     keep_bed_xy = any(_is_truthy(cfg.get("keep_bed_xy")) for cfg in source_cfgs)
 
+    plate_origin_xy: tuple[float, float] | None = None
+    for cfg in source_cfgs:
+        if cfg.get("plate_origin_x") not in (None, "") or cfg.get("plate_origin_y") not in (None, ""):
+            try:
+                ox = float(str(cfg.get("plate_origin_x") or "0").strip())
+                oy = float(str(cfg.get("plate_origin_y") or "0").strip())
+                if math.isfinite(ox) and math.isfinite(oy):
+                    plate_origin_xy = (ox, oy)
+                    break
+            except ValueError:
+                pass
+
     asm.plate_id = plate_id
     asm.copies = copies
     asm.keep_bed_xy = keep_bed_xy
+    asm.plate_origin_xy = plate_origin_xy
 
 
 def group_parts_into_assemblies(
@@ -1206,15 +1223,51 @@ def _pack_copy_footprint(
     return ((cand[0] + cand[2]) * 0.5, (cand[1] + cand[3]) * 0.5)
 
 
+def plate_world_origin(
+    plate_id: int,
+    bed_size: tuple[float, float],
+    total_plates: int = 1,
+) -> tuple[float, float]:
+    """Return OrcaSlicer/BambuStudio PartPlateList world (x, y) origin for a 1-based plate_id.
+
+    Matches OrcaSlicer's 2D plate-grid layout:
+      cols = ceil(sqrt(total_plates))
+      stride_x = bed_width * 1.2, stride_y = bed_depth * 1.2
+      origin = (col * stride_x, -row * stride_y)
+
+    Plate 1 sits at (0, 0); Plate 2 sits at (bed_w * 1.2, 0). Without this world offset
+    on 3D/3dmodel.model <build><item>, OrcaSlicer collapses all objects onto Plate 1
+    and rejects empty Plate 2+ when slicing.
+    """
+    idx = max(0, int(plate_id) - 1)
+    n_plates = max(int(total_plates), int(plate_id), 1)
+    if idx == 0 or n_plates <= 1:
+        return (0.0, 0.0)
+    cols = max(1, math.ceil(math.sqrt(n_plates)))
+    col = idx % cols
+    row = idx // cols
+    return (col * bed_size[0] * 1.2, -row * bed_size[1] * 1.2)
+
+
 def build_custom_gcode_per_layer_xml(
     pauses_by_plate: dict[int, list[dict[str, Any]]],
+    plate_extruder_counts: dict[int, int] | None = None,
 ) -> str:
-    """Build OrcaSlicer Metadata/custom_gcode_per_layer.xml for print pauses / custom layer G-code."""
+    """Build OrcaSlicer Metadata/custom_gcode_per_layer.xml for print pauses / custom layer G-code.
+
+    OrcaSlicer BBS_3MF_Importer requires:
+      - Root element <custom_gcodes_per_layer>
+      - Each <plate> containing <plate_info id="..."/>, <layer .../> entries, and <mode value="..."/>
+      - PausePrint: type="1", extra="<note>", gcode="pause_print"
+      - Custom G-code: type="4", extra="<gcode>", gcode="<gcode>"
+    """
     plate_blocks: list[str] = []
     for plate_id in sorted(pauses_by_plate.keys()):
         entries = pauses_by_plate[plate_id]
         if not entries:
             continue
+        ext_count = (plate_extruder_counts or {}).get(plate_id, 1)
+        mode_val = "MultiExtruder" if ext_count > 1 else "SingleExtruder"
         lines = [
             "  <plate>",
             f'    <plate_info id="{plate_id}"/>',
@@ -1225,24 +1278,24 @@ def build_custom_gcode_per_layer_xml(
             custom_gcode = str(entry.get("custom_gcode") or "").strip()
             if custom_gcode:
                 lines.append(
-                    f'    <layer top_z="{top_z:.2f}" type="3" extruder="0" color="" '
-                    f'extra="{_xml_attr(note)}" gcode="{_xml_attr(custom_gcode)}"/>'
+                    f'    <layer top_z="{top_z:.2f}" type="4" extruder="0" color="" '
+                    f'extra="{_xml_attr(custom_gcode)}" gcode="{_xml_attr(custom_gcode)}"/>'
                 )
             else:
                 lines.append(
                     f'    <layer top_z="{top_z:.2f}" type="1" extruder="0" color="" '
                     f'extra="{_xml_attr(note)}" gcode="pause_print"/>'
                 )
+        lines.append(f'    <mode value="{mode_val}"/>')
         lines.append("  </plate>")
         plate_blocks.append("\n".join(lines))
 
     return "\n".join(
         [
             '<?xml version="1.0" encoding="utf-8"?>',
-            "<custom_gcodes_per_print_plate>",
+            "<custom_gcodes_per_layer>",
             *plate_blocks,
-            '  <mode value="SingleAsMulti"/>',
-            "</custom_gcodes_per_print_plate>",
+            "</custom_gcodes_per_layer>",
             "",
         ]
     )
@@ -1447,25 +1500,6 @@ def build_model_settings_xml(
     )
 
 
-def plate_world_origin(
-    plate_id: int,
-    bed_size: tuple[float, float],
-    cols_per_row: int = 6,
-) -> tuple[float, float]:
-    """Return OrcaSlicer PartPlateList world (x, y) origin for a 1-based plate_id.
-
-    OrcaSlicer lays out multiple plates on a 2D global canvas with 1.2x bed-size stride
-    (+X across columns, -Y down rows). Plate 1 sits at (0, 0); Plate 2 sits at
-    (bed_w * 1.2, 0). Without this offset, headless `--slice 0` / `--slice 2` rejects
-    Plate 2 with exit -50 ('Nothing to be sliced').
-    """
-    idx = max(0, int(plate_id) - 1)
-    cols = max(1, int(cols_per_row))
-    col = idx % cols
-    row = idx // cols
-    return (col * bed_size[0] * 1.2, -row * bed_size[1] * 1.2)
-
-
 def compile_orca_3mf(
     parts: list[MeshPartInput],
     output_path: Path,
@@ -1554,6 +1588,7 @@ def compile_orca_3mf(
     assembly_instance_placements: list[list[tuple[float, float]]] = [[] for _ in assemblies]
     assembly_world_placements: list[list[tuple[float, float]]] = [[] for _ in assemblies]
     bed_w, bed_d = bed_size
+    total_plates = len(plate_asm_indices)
 
     for plate_id in sorted(plate_asm_indices.keys()):
         a_indices = plate_asm_indices[plate_id]
@@ -1570,6 +1605,20 @@ def compile_orca_3mf(
             p_shift_x = 0.0
             p_shift_y = 0.0
 
+        # Evaluate positive-quadrant bed coordinates consistently across all free keep_bed_xy
+        # assemblies on this plate (those without an explicit PrintPlateArrange plate_origin_xy)
+        # so parts on the same bed never split between [0..bed] and [-bed/2..+bed/2] frames.
+        free_keep_indices = [
+            i for i in a_indices if assemblies[i].keep_bed_xy and assemblies[i].plate_origin_xy is None
+        ]
+        plate_keep_already_in_bed = bool(free_keep_indices) and all(
+            asm_geom[i][0][0] >= -0.5
+            and asm_geom[i][0][1] >= -0.5
+            and asm_geom[i][0][3] <= bed_w + 0.5
+            and asm_geom[i][0][4] <= bed_d + 0.5
+            for i in free_keep_indices
+        )
+
         placed_rects: list[tuple[float, float, float, float]] = []
 
         # Place instance 0 for every assembly on this plate first
@@ -1577,13 +1626,10 @@ def compile_orca_3mf(
             asm = assemblies[i]
             asm_aabb, _, asm_cx, asm_cy, asm_w, asm_d = asm_geom[i]
             if asm.keep_bed_xy:
-                already_in_bed = (
-                    asm_aabb[0] >= -0.5
-                    and asm_aabb[1] >= -0.5
-                    and asm_aabb[3] <= bed_w + 0.5
-                    and asm_aabb[4] <= bed_d + 0.5
-                )
-                if already_in_bed:
+                if asm.plate_origin_xy is not None:
+                    px = plate_center[0] + (asm_cx - asm.plate_origin_xy[0])
+                    py = plate_center[1] + (asm_cy - asm.plate_origin_xy[1])
+                elif plate_keep_already_in_bed:
                     px, py = asm_cx, asm_cy
                 else:
                     px = plate_center[0] + asm_cx
@@ -1606,7 +1652,7 @@ def compile_orca_3mf(
                 assembly_instance_placements[i].append((cx, cy))
 
         # Convert plate-local coordinates into OrcaSlicer global plate-canvas coordinates
-        origin_x, origin_y = plate_world_origin(plate_id, bed_size)
+        origin_x, origin_y = plate_world_origin(plate_id, bed_size, total_plates=total_plates)
         for i in a_indices:
             assembly_world_placements[i] = [
                 (px + origin_x, py + origin_y) for (px, py) in assembly_instance_placements[i]
@@ -1768,6 +1814,7 @@ def compile_orca_3mf(
             )
 
         # Build model_settings.config & capture promoted object overrides + extruders
+        # (<assemble_item> stores plate-local XY; 3D/3dmodel.model <build><item> stores world XY)
         asm_overrides_out: list[dict[str, str]] = []
         asm_extruders_out: list[str] = []
         model_settings_xml = build_model_settings_xml(
@@ -1775,7 +1822,7 @@ def compile_orca_3mf(
             assembly_name=assembly_name,
             plate_center=plate_center,
             assemblies=assemblies,
-            assembly_instance_placements=assembly_world_placements,
+            assembly_instance_placements=assembly_instance_placements,
             cfg_cache=cfg_cache,
             assembly_overrides_out=asm_overrides_out,
             assembly_extruders_out=asm_extruders_out,
@@ -1885,7 +1932,28 @@ def compile_orca_3mf(
         zf.writestr("3D/_rels/3dmodel.model.rels", model_rels_xml)
         zf.writestr("Metadata/model_settings.config", model_settings_xml)
         if resolved_pauses:
-            custom_gcode_xml = build_custom_gcode_per_layer_xml(pauses_by_plate)
+            plate_ext_counts: dict[int, int] = {}
+            for pid_k, idxs_k in plate_asm_indices.items():
+                exts_k: set[int] = set()
+                for idx_a in idxs_k:
+                    try:
+                        exts_k.add(int(float(assemblies_summary[idx_a].get("extruder", "1"))))
+                    except ValueError:
+                        exts_k.add(1)
+                    for part in assemblies[idx_a].parts:
+                        ev = _get_cached_config(part, cfg_cache).get("extruder")
+                        if ev not in (None, "", "0"):
+                            try:
+                                ei = int(float(str(ev)))
+                                if ei >= 1:
+                                    exts_k.add(ei)
+                            except ValueError:
+                                pass
+                plate_ext_counts[pid_k] = max(exts_k) if exts_k else 1
+            custom_gcode_xml = build_custom_gcode_per_layer_xml(
+                pauses_by_plate,
+                plate_extruder_counts=plate_ext_counts,
+            )
             zf.writestr("Metadata/custom_gcode_per_layer.xml", custom_gcode_xml)
 
     # Summarize plates for API & UI
