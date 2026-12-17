@@ -828,7 +828,16 @@ function buildSmartDrum(context is Context, id is Id, definition is map, bedCS i
         allNonSupportBodies = append(allNonSupportBodies, nse.body);
     }
     var allNonSupportQ = (size(allNonSupportBodies) > 0) ? qUnion(allNonSupportBodies) : qNothing();
+    var existingSupBodies = evaluateQuery(context, qHasAttribute(qAllModifiableSolidBodies(), "orca_support_role"));
     var drumCounter = 0;
+    for (var eb in existingSupBodies)
+    {
+        var ebRoles = getAttributes(context, { "entities" : eb, "name" : "orca_support_role" });
+        if (size(ebRoles) > 0 && ebRoles[size(ebRoles) - 1] == "smart_drum")
+        {
+            drumCounter += 1;
+        }
+    }
 
     // Precompute shared rail direction in bedCS XY if slatted top enabled
     var dirRail = cos(definition.railAngle) * bedCS.xAxis + sin(definition.railAngle) * yAxis(bedCS);

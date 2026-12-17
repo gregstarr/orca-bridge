@@ -2197,10 +2197,47 @@ EVAL_ORCA_CONFIG_FS = """function(context is Context, queries)
         });
     }
 
+    var bboxes = {};
+    var allBodiesArr = evaluateQuery(context, allCandidateBodies);
+    var allBodyTids = transientQueriesToStrings(allBodiesArr);
+    for (var b = 0; b < size(allBodiesArr); b += 1)
+    {
+        var bb = undefined;
+        try silent
+        {
+            bb = evBox3d(context, {
+                "topology" : allBodiesArr[b],
+                "tight" : true
+            });
+        }
+        if (bb == undefined)
+        {
+            try silent
+            {
+                bb = evBox3d(context, {
+                    "topology" : allBodiesArr[b],
+                    "tight" : false
+                });
+            }
+        }
+        if (bb != undefined)
+        {
+            bboxes[allBodyTids[b]] = [
+                (bb.minCorner[0] / meter) * 1000.0,
+                (bb.minCorner[1] / meter) * 1000.0,
+                (bb.minCorner[2] / meter) * 1000.0,
+                (bb.maxCorner[0] / meter) * 1000.0,
+                (bb.maxCorner[1] / meter) * 1000.0,
+                (bb.maxCorner[2] / meter) * 1000.0
+            ];
+        }
+    }
+
     return {
         "configs" : configs,
         "composites" : composites,
-        "pauses" : pauses
+        "pauses" : pauses,
+        "bboxes" : bboxes
     };
 }"""
 
@@ -2218,6 +2255,7 @@ class StudioFSData:
     configs: dict[str, dict[str, str]] = field(default_factory=dict)
     composites: list[dict[str, Any]] = field(default_factory=list)
     pauses: list[Any] = field(default_factory=list)
+    bboxes: dict[str, tuple[float, float, float, float, float, float]] = field(default_factory=dict)
 
 
 @dataclass
@@ -2793,69 +2831,180 @@ class OnshapeClient:
         configuration: str,
         angle_tolerance: float,
         chord_tolerance: float,
+        bboxes: dict[str, tuple[float, float, float, float, float, float]] | None = None,
     ) -> list[ExportedPart] | None:
-        """Attempt 1-call bulk ASCII STL export and split into per-part binary STLs.
+        """Attempt bulk grouped ASCII STL export (chunked <=150 parts) and split into per-part binary STLs.
 
-        Returns None to trigger transparent concurrent per-part binary fallback if
-        part names collide, block counts mismatch, or Onshape returns binary/malformed STL.
+        Handles spaces/sanitized solid names AND duplicate part names (e.g. multiple SUP_Drum_1
+        bodies) by disambiguating colliding blocks via 3D AABB matching against Onshape evBox3d
+        bounds from EVAL_ORCA_CONFIG_FS. Falls back transparently to concurrent binary STLs on
+        any mismatch or ambiguity.
         """
-        names = [spec["name"].strip() for spec in active_specs]
-        if any(not n for n in names) or len(set(names)) != len(names):
-            return None
         if any(spec.get("fallback_part_id") for spec in active_specs):
             # Closed composite constituent fallback needs per-part resilience
             return None
 
-        try:
-            raw_bytes = self.export_studio_bulk_stl(
-                did,
-                mid,
-                eid,
-                [spec["part_id"] for spec in active_specs],
-                configuration=configuration,
-                angle_tolerance=angle_tolerance,
-                chord_tolerance=chord_tolerance,
-            )
-        except Exception:
-            return None
+        def _norm_name(raw: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "_", (raw or "").strip().lower()).strip("_")
 
-        if not raw_bytes or not raw_bytes.lstrip()[:5].lower().startswith(b"solid"):
-            return None
+        def _verts_aabb(verts: list[Any]) -> tuple[float, float, float, float, float, float]:
+            min_x = min_y = min_z = float("inf")
+            max_x = max_y = max_z = float("-inf")
+            for vx, vy, vz in verts:
+                if vx < min_x:
+                    min_x = vx
+                if vx > max_x:
+                    max_x = vx
+                if vy < min_y:
+                    min_y = vy
+                if vy > max_y:
+                    max_y = vy
+                if vz < min_z:
+                    min_z = vz
+                if vz > max_z:
+                    max_z = vz
+            return (min_x, min_y, min_z, max_x, max_y, max_z)
+
+        def _aabb_linf(
+            a: tuple[float, float, float, float, float, float],
+            b: tuple[float, float, float, float, float, float],
+        ) -> float:
+            return max(abs(a[k] - b[k]) for k in range(6))
+
+        def _match_chunk(
+            chunk_specs: list[dict[str, Any]],
+            solids: list[tuple[str, list[Any], list[Any]]],
+        ) -> list[tuple[dict[str, Any], list[Any], list[Any]]] | None:
+            if len(solids) != len(chunk_specs):
+                return None
+            if any(not verts or not faces for _, verts, faces in solids):
+                return None
+
+            spec_norms = [_norm_name(spec["name"]) for spec in chunk_specs]
+            solid_norms = [_norm_name(s_name) for s_name, _, _ in solids]
+
+            # 1. Fast path: all normalized names are non-empty, unique, and match 1-to-1
+            if (
+                all(spec_norms)
+                and len(set(spec_norms)) == len(chunk_specs)
+                and set(solid_norms) == set(spec_norms)
+            ):
+                by_norm = {
+                    _norm_name(s_name): (verts, faces) for s_name, verts, faces in solids
+                }
+                return [
+                    (spec, *by_norm[_norm_name(spec["name"])]) for spec in chunk_specs
+                ]
+
+            # 2. Unnamed solid headers with no bboxes -> positional fallback
+            if all(not sn for sn in solid_norms) and not bboxes:
+                return [
+                    (spec, verts, faces) for spec, (_, verts, faces) in zip(chunk_specs, solids)
+                ]
+
+            # 3. 3D AABB disambiguation (handles duplicate names like 28x SUP_Drum_1,
+            #    spaces/sanitized names, and arbitrary solid ordering)
+            if not bboxes:
+                return None
+
+            spec_buckets: dict[str, list[int]] = {}
+            solid_buckets: dict[str, list[int]] = {}
+            for s_idx, sn in enumerate(spec_norms):
+                spec_buckets.setdefault(sn, []).append(s_idx)
+            for m_idx, mn in enumerate(solid_norms):
+                solid_buckets.setdefault(mn, []).append(m_idx)
+
+            use_name_buckets = (
+                all(spec_norms)
+                and spec_buckets.keys() == solid_buckets.keys()
+                and all(len(spec_buckets[k]) == len(solid_buckets[k]) for k in spec_buckets)
+            )
+            bucket_pairs: list[tuple[list[int], list[int]]] = (
+                [(spec_buckets[k], solid_buckets[k]) for k in spec_buckets]
+                if use_name_buckets
+                else [(list(range(len(chunk_specs))), list(range(len(solids))))]
+            )
+
+            assigned: dict[int, tuple[list[Any], list[Any]]] = {}
+            for s_indices, m_indices in bucket_pairs:
+                if len(s_indices) == 1:
+                    _, verts, faces = solids[m_indices[0]]
+                    assigned[s_indices[0]] = (verts, faces)
+                    continue
+
+                if any(chunk_specs[si]["part_id"] not in bboxes for si in s_indices):
+                    return None
+
+                solid_aabbs = {mi: _verts_aabb(solids[mi][1]) for mi in m_indices}
+                pairs_scored: list[tuple[float, int, int]] = []
+                for si in s_indices:
+                    sb = bboxes[chunk_specs[si]["part_id"]]
+                    for mi in m_indices:
+                        pairs_scored.append((_aabb_linf(sb, solid_aabbs[mi]), si, mi))
+                pairs_scored.sort(key=lambda item: item[0])
+
+                used_s: set[int] = set()
+                used_m: set[int] = set()
+                for dist, si, mi in pairs_scored:
+                    if si in used_s or mi in used_m:
+                        continue
+                    if dist > 2.0:
+                        return None
+                    # Reject ambiguous tie between distinct configs on identical AABBs
+                    for other_si in s_indices:
+                        if other_si == si or other_si in used_s:
+                            continue
+                        other_dist = _aabb_linf(bboxes[chunk_specs[other_si]["part_id"]], solid_aabbs[mi])
+                        if abs(other_dist - dist) < 0.05:
+                            if chunk_specs[other_si]["orca_config"] != chunk_specs[si]["orca_config"]:
+                                return None
+                    used_s.add(si)
+                    used_m.add(mi)
+                    _, verts, faces = solids[mi]
+                    assigned[si] = (verts, faces)
+
+                if len(used_s) != len(s_indices):
+                    return None
+
+            return [(chunk_specs[i], *assigned[i]) for i in range(len(chunk_specs))]
 
         parse_multi = _resolve_threemf_symbol("parse_multi_solid_ascii_stl")
         write_bin = _resolve_threemf_symbol("write_binary_stl")
-        try:
-            text = raw_bytes.decode("utf-8", errors="strict")
-            solids = parse_multi(text)
-        except Exception:
-            return None
 
-        if len(solids) != len(active_specs):
-            return None
-        if any(not verts or not faces for _, verts, faces in solids):
-            return None
+        matched_all: list[tuple[dict[str, Any], list[Any], list[Any]]] = []
+        chunk_size = 150
+        for start in range(0, len(active_specs), chunk_size):
+            chunk = active_specs[start : start + chunk_size]
+            try:
+                raw_bytes = self.export_studio_bulk_stl(
+                    did,
+                    mid,
+                    eid,
+                    [spec["part_id"] for spec in chunk],
+                    configuration=configuration,
+                    angle_tolerance=angle_tolerance,
+                    chord_tolerance=chord_tolerance,
+                )
+            except Exception:
+                return None
 
-        # Match blocks cleanly by exact solid name when all solid names match expected names,
-        # or by order when solid headers are omitted/unnamed.
-        solid_names = [s_name.strip() for s_name, _, _ in solids]
-        spec_by_name = {spec["name"].strip(): spec for spec in active_specs}
-        matched_pairs: list[tuple[dict[str, Any], list[Any], list[Any]]] = []
+            if not raw_bytes or not raw_bytes.lstrip()[:5].lower().startswith(b"solid"):
+                return None
 
-        if all(sn in spec_by_name for sn in solid_names) and len(set(solid_names)) == len(active_specs):
-            by_name_mesh = {s_name.strip(): (verts, faces) for s_name, verts, faces in solids}
-            for spec in active_specs:
-                verts, faces = by_name_mesh[spec["name"].strip()]
-                matched_pairs.append((spec, verts, faces))
-        elif all(not sn for sn in solid_names):
-            for spec, (_, verts, faces) in zip(active_specs, solids):
-                matched_pairs.append((spec, verts, faces))
-        else:
-            # Ambiguous or reordered solid labels — fall back safely to per-part binary STLs
-            return None
+            try:
+                text = raw_bytes.decode("utf-8", errors="strict")
+                solids = parse_multi(text)
+            except Exception:
+                return None
+
+            matched_chunk = _match_chunk(chunk, solids)
+            if matched_chunk is None:
+                return None
+            matched_all.extend(matched_chunk)
 
         stl_dir.mkdir(parents=True, exist_ok=True)
         exported: list[ExportedPart] = []
-        for idx, (spec, verts, faces) in enumerate(matched_pairs, start=1):
+        for idx, (spec, verts, faces) in enumerate(matched_all, start=1):
             safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
             stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
             write_bin(stl_path, verts, faces)
@@ -3049,6 +3198,7 @@ class OnshapeClient:
                 configuration=configuration,
                 angle_tolerance=angle_tolerance,
                 chord_tolerance=chord_tolerance,
+                bboxes=studio_fs.bboxes,
             )
             if bulk_res is not None:
                 exported = bulk_res
@@ -3301,10 +3451,26 @@ def decode_fs_studio_data(node: Any, *, parse_extra: bool = False) -> StudioFSDa
             )
         )
 
+    bboxes_out: dict[str, tuple[float, float, float, float, float, float]] = {}
+    for tid, coords in (raw.get("bboxes") or {}).items():
+        if isinstance(coords, (list, tuple)) and len(coords) == 6:
+            try:
+                bboxes_out[str(tid)] = (
+                    float(coords[0]),
+                    float(coords[1]),
+                    float(coords[2]),
+                    float(coords[3]),
+                    float(coords[4]),
+                    float(coords[5]),
+                )
+            except (TypeError, ValueError):
+                continue
+
     return StudioFSData(
         configs=configs_out,
         composites=composites_out,
         pauses=pauses_out,
+        bboxes=bboxes_out,
     )
 
 

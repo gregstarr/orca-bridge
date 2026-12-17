@@ -525,6 +525,18 @@ export const orcaPartConfig = defineFeature(function(context is Context, id is I
             var halfT = definition.shellThickness / 2;
             var namePrefix = FACE_ROLE_PREFIX[definition.faceRole];
             var shellCounter = 0;
+            for (var eb in evaluateQuery(context, qHasAttribute(qAllModifiableSolidBodies(), "orca_config")))
+            {
+                var ebAttrs = getAttributes(context, { "entities" : eb, "name" : "orca_config" });
+                if (size(ebAttrs) > 0)
+                {
+                    var lastCfg = ebAttrs[size(ebAttrs) - 1];
+                    if (lastCfg is map && lastCfg["subtype"] == subtypeStr)
+                    {
+                        shellCounter += 1;
+                    }
+                }
+            }
             var allCreated = [];
 
             for (var gIdx = 0; gIdx < size(ownerGroups); gIdx += 1)

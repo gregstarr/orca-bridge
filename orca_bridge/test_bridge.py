@@ -2102,6 +2102,69 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
             self.assertIn('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"', ms_xml)
             self.assertIn('transform="1 0 0 0 1 0 0 0 1 306.00 90.00 0"', ms_xml)
 
+    def test_bulk_stl_handles_duplicate_names_and_spaces_via_aabb_matching(self) -> None:
+        from unittest.mock import patch
+        from onshape_client import OnshapeClient, StudioFSData
+
+        def _ascii_box(solid_name: str, x0: float, y0: float, z0: float, x1: float, y1: float, z1: float) -> str:
+            verts, faces = make_box_mesh(x0, y0, z0, x1, y1, z1)
+            lines = [f"solid {solid_name}"]
+            for a, b, c in faces:
+                lines.append("  facet normal 0 0 1")
+                lines.append("    outer loop")
+                for idx in (a, b, c):
+                    vx, vy, vz = verts[idx]
+                    lines.append(f"      vertex {vx:.4f} {vy:.4f} {vz:.4f}")
+                lines.append("    endloop")
+                lines.append("  endfacet")
+            lines.append(f"endsolid {solid_name}")
+            return "\n".join(lines) + "\n"
+
+        # 3 parts: "outer shutter" (sanitized to outer_shutter in STL) + two duplicate "SUP_Drum_1"s
+        # Solid order in STL is intentionally reversed vs /parts order!
+        bulk_stl = (
+            _ascii_box("SUP_Drum_1", 100.0, 0.0, 0.0, 110.0, 10.0, 15.0)
+            + _ascii_box("outer_shutter", 0.0, 0.0, 0.0, 40.0, 40.0, 20.0)
+            + _ascii_box("SUP_Drum_1", 50.0, 0.0, 0.0, 60.0, 10.0, 12.0)
+        ).encode("utf-8")
+
+        client = OnshapeClient(access_key="ak_test", secret_key="sk_test")
+        parts_meta = [
+            {"partId": "P_SHUTTER", "name": "outer shutter", "bodyType": "solid", "isHidden": False},
+            {"partId": "P_DRUM_A", "name": "SUP_Drum_1", "bodyType": "solid", "isHidden": False},
+            {"partId": "P_DRUM_B", "name": "SUP_Drum_1", "bodyType": "solid", "isHidden": False},
+        ]
+        fs_data = StudioFSData(
+            configs={
+                "P_SHUTTER": {"subtype": "normal_part"},
+                "P_DRUM_A": {"subtype": "normal_part", "orca_support_role": "smart_drum", "orca_parent_id": "PARENT_1"},
+                "P_DRUM_B": {"subtype": "normal_part", "orca_support_role": "smart_drum", "orca_parent_id": "PARENT_2"},
+            },
+            bboxes={
+                "P_SHUTTER": (0.0, 0.0, 0.0, 40.0, 40.0, 20.0),
+                "P_DRUM_A": (50.0, 0.0, 0.0, 60.0, 10.0, 12.0),
+                "P_DRUM_B": (100.0, 0.0, 0.0, 110.0, 10.0, 15.0),
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(client, "fetch_studio_parts", return_value=parts_meta), patch.object(
+                client, "evaluate_studio_data", return_value=fs_data
+            ), patch.object(client, "export_studio_bulk_stl", return_value=bulk_stl) as mock_bulk, patch.object(
+                client, "export_part_stl"
+            ) as mock_single:
+                bundle = client.export_studio_data("d1", "m", "m1", "e1", Path(tmp))
+
+            self.assertTrue(bundle.used_bulk_stl)
+            mock_bulk.assert_called_once()
+            mock_single.assert_not_called()
+            by_pid = {p.part_id: p for p in bundle.parts}
+            # Verify each duplicate-named drum got its EXACT matching 3D mesh (not swapped!)
+            verts_a, _ = read_stl_mesh(by_pid["P_DRUM_A"].stl_path)
+            verts_b, _ = read_stl_mesh(by_pid["P_DRUM_B"].stl_path)
+            self.assertAlmostEqual(min(v[0] for v in verts_a), 50.0, places=3)
+            self.assertAlmostEqual(min(v[0] for v in verts_b), 100.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()
