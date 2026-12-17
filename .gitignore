@@ -1,12 +1,22 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
-!.env.example
+# Python
 .venv/
 __pycache__/
 *.py[cod]
+*.egg-info/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+coverage/
+
+# Build outputs (anchored at root so orca_plugin/dist/ can be tracked)
+/build/
+/dist/
+
+# Secrets & local machine overrides
+.env*
+!.env.example
+orca_bridge/config.local.yaml
+
+# OS & logs
+.DS_Store
+*.log
