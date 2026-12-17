@@ -4320,7 +4320,7 @@ def _compute_plugin_cache_key(
     """Short deterministic hash isolating cache dirs by config, bed size, tolerances, and active presets."""
     presets_sig = json.dumps(project_presets, sort_keys=True) if project_presets else ""
     raw = (
-        f"v7|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v8|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}|{presets_sig}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
@@ -5145,7 +5145,7 @@ def _detect_host_orca_presets() -> dict[str, Any]:
                         fil_keys = all_keys
                     if isinstance(fil_keys, (list, tuple)):
                         for fkey in fil_keys:
-                            if not isinstance(fkey, str) or not fkey:
+                            if not isinstance(fkey, str) or fkey not in full_cfg:
                                 continue
                             if fkey in (
                                 "from",
@@ -5162,6 +5162,16 @@ def _detect_host_orca_presets() -> dict[str, Any]:
                                 fval = None
                             if fval is not None:
                                 full_cfg[fkey] = fval
+                    # OrcaSlicer 2.5+ requires filament_self_index to have the same
+                    # length as filament_extruder_variant (e.g. 6 entries for 6 variants).
+                    fev_vals = _parse_orca_serialized_list(full_cfg.get("filament_extruder_variant"))
+                    if len(fev_vals) > 1 and "filament_self_index" in full_cfg:
+                        fsi_vals = _parse_orca_serialized_list(
+                            full_cfg.get("filament_self_index"), split_commas=True
+                        )
+                        if len(fsi_vals) != len(fev_vals):
+                            base_idx = fsi_vals[0] if fsi_vals else "1"
+                            full_cfg["filament_self_index"] = [base_idx] * len(fev_vals)
 
             if full_cfg:
                 result["full_config"] = full_cfg

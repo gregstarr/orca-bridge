@@ -949,6 +949,8 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                 {
                     "nozzle_temperature": "250,250,250,235,250,250",
                     "pressure_advance": "0.02,0.02,0.02,0.2,0.02,0.02",
+                    "filament_extruder_variant": '"Direct Drive Standard";"Direct Drive High Flow";"Bowden Standard"',
+                    "compatible_printers": "",
                 }
             )
             fake_orca.host.preset_bundle = lambda: FakePresetBundle(
@@ -965,6 +967,9 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                     "filament_type": "PETG",
                     "line_width": "110%",
                     "nozzle_temperature": "235",
+                    "pressure_advance": "0.2",
+                    "filament_extruder_variant": '"Bowden Standard"',
+                    "filament_self_index": "1",
                     "before_layer_change_gcode": ";BEFORE_LAYER_CHANGE\\nG92 E0\\n",
                 }
             )
@@ -981,6 +986,8 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
             self.assertEqual(detected["full_config"]["line_width"], "110%")
             self.assertEqual(detected["full_config"]["nozzle_temperature"], "250,250,250,235,250,250")
             self.assertEqual(detected["full_config"]["pressure_advance"], "0.02,0.02,0.02,0.2,0.02,0.02")
+            self.assertEqual(detected["full_config"]["filament_self_index"], ["1", "1", "1"])
+            self.assertNotIn("compatible_printers", detected["full_config"])
             self.assertIn("G92 E0", detected["full_config"]["before_layer_change_gcode"])
 
             # Project-embedded (.3mf) names must be filtered out
