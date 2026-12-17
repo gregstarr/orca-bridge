@@ -2068,6 +2068,40 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
                 bridge_app._CONFIG_CACHE = None
                 bridge_app.JOBS.clear()
 
+    def test_multi_plate_world_origin_offsets_and_sparse_plate_remapping(self) -> None:
+        from threemf_compiler import plate_world_origin
+
+        self.assertEqual(plate_world_origin(1, (180.0, 180.0)), (0.0, 0.0))
+        self.assertEqual(plate_world_origin(2, (180.0, 180.0)), (216.0, 0.0))
+        self.assertEqual(plate_world_origin(7, (180.0, 180.0)), (0.0, -216.0))
+
+        # Sparse plate=1 and plate=3 should remap cleanly to dense plates 1 and 2
+        # with Plate 2 shifted by +bed_w*1.2 (+216mm) in both 3dmodel.model and model_settings.config
+        v1, f1 = make_box_mesh(0, 0, 0, 20, 20, 10)
+        v2, f2 = make_box_mesh(0, 0, 0, 20, 20, 10)
+        parts = [
+            MeshPartInput("Base", v1, f1, {"subtype": "normal_part", "plate": "1"}, part_id="P1"),
+            MeshPartInput("Lid", v2, f2, {"subtype": "normal_part", "plate": "3"}, part_id="P2"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "multiplate_offset.3mf"
+            meta = compile_orca_3mf(parts, output_path=out_3mf, bed_size=(180.0, 180.0))
+            self.assertEqual(meta["plate_count"], 2)
+            self.assertEqual([p["plate_id"] for p in meta["plates"]], [1, 2])
+            # Plate-local reporting stays centered at (90, 90) on both plates
+            self.assertEqual(meta["assemblies"][0]["plate_xy_mm"], [90.0, 90.0])
+            self.assertEqual(meta["assemblies"][1]["plate_xy_mm"], [90.0, 90.0])
+
+            with zipfile.ZipFile(out_3mf, "r") as zf:
+                root_xml = zf.read("3D/3dmodel.model").decode("utf-8")
+                ms_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
+
+            # Plate 1 item sits at (90, 90); Plate 2 item sits at (90 + 216 = 306, 90)
+            self.assertIn('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"', root_xml)
+            self.assertIn('transform="1 0 0 0 1 0 0 0 1 306.00 90.00 0"', root_xml)
+            self.assertIn('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"', ms_xml)
+            self.assertIn('transform="1 0 0 0 1 0 0 0 1 306.00 90.00 0"', ms_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

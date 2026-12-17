@@ -139,9 +139,11 @@ def run_headless_slice(
         check=False,
     )
     if proc.returncode != 0 or not sliced_3mf.exists():
-        raise RuntimeError(
-            f"Orca CLI failed (code {proc.returncode}): {proc.stderr.strip() or proc.stdout.strip()}"
-        )
+        detail_parts = [p for p in (proc.stderr.strip(), proc.stdout.strip()) if p]
+        detail = " | ".join(dict.fromkeys(detail_parts)) or "no output"
+        signed_code = proc.returncode - (1 << 32) if proc.returncode > 0x7FFFFFFF else proc.returncode
+        code_label = f"{proc.returncode} ({signed_code})" if signed_code != proc.returncode else str(proc.returncode)
+        raise RuntimeError(f"Orca CLI failed (code {code_label}): {detail}")
 
     plates_gcode: dict[int, Path] = {}
     slice_info_xml = ""

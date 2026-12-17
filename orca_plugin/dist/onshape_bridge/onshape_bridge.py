@@ -1480,6 +1480,25 @@ def build_model_settings_xml(
     )
 
 
+def plate_world_origin(
+    plate_id: int,
+    bed_size: tuple[float, float],
+    cols_per_row: int = 6,
+) -> tuple[float, float]:
+    """Return OrcaSlicer PartPlateList world (x, y) origin for a 1-based plate_id.
+
+    OrcaSlicer lays out multiple plates on a 2D global canvas with 1.2x bed-size stride
+    (+X across columns, -Y down rows). Plate 1 sits at (0, 0); Plate 2 sits at
+    (bed_w * 1.2, 0). Without this offset, headless `--slice 0` / `--slice 2` rejects
+    Plate 2 with exit -50 ('Nothing to be sliced').
+    """
+    idx = max(0, int(plate_id) - 1)
+    cols = max(1, int(cols_per_row))
+    col = idx % cols
+    row = idx // cols
+    return (col * bed_size[0] * 1.2, -row * bed_size[1] * 1.2)
+
+
 def compile_orca_3mf(
     parts: list[MeshPartInput],
     output_path: Path,
@@ -1554,12 +1573,19 @@ def compile_orca_3mf(
         asm_d = max(0.0, asm_aabb[4] - asm_aabb[1])
         asm_geom.append((asm_aabb, asm_ground_z, asm_cx, asm_cy, asm_w, asm_d))
 
-    # Group assembly indices by plate_id for per-plate centering, keep_bed_xy & copies packing
+    # Group assembly indices by dense sequential plate_id (1..N) so sparse assignments
+    # (e.g. plate=1 and plate=3) never leave an empty plate that breaks CLI `--slice 0`.
+    raw_plate_ids = sorted({max(1, asm.plate_id) for asm in assemblies})
+    plate_remap = {raw_pid: seq_pid for seq_pid, raw_pid in enumerate(raw_plate_ids, start=1)}
+    for asm in assemblies:
+        asm.plate_id = plate_remap[max(1, asm.plate_id)]
+
     plate_asm_indices: dict[int, list[int]] = {}
     for a_idx, asm in enumerate(assemblies):
-        plate_asm_indices.setdefault(max(1, asm.plate_id), []).append(a_idx)
+        plate_asm_indices.setdefault(asm.plate_id, []).append(a_idx)
 
     assembly_instance_placements: list[list[tuple[float, float]]] = [[] for _ in assemblies]
+    assembly_world_placements: list[list[tuple[float, float]]] = [[] for _ in assemblies]
     bed_w, bed_d = bed_size
 
     for plate_id in sorted(plate_asm_indices.keys()):
@@ -1612,7 +1638,14 @@ def compile_orca_3mf(
                 cx, cy = _pack_copy_footprint(asm_w, asm_d, placed_rects, bed_size, gap=6.0)
                 assembly_instance_placements[i].append((cx, cy))
 
-        # Bed overflow check across all instances on this plate
+        # Convert plate-local coordinates into OrcaSlicer global plate-canvas coordinates
+        origin_x, origin_y = plate_world_origin(plate_id, bed_size)
+        for i in a_indices:
+            assembly_world_placements[i] = [
+                (px + origin_x, py + origin_y) for (px, py) in assembly_instance_placements[i]
+            ]
+
+        # Bed overflow check across all instances on this plate (plate-local [0..bed_w, 0..bed_d])
         for i in a_indices:
             asm = assemblies[i]
             _, _, _, _, asm_w, asm_d = asm_geom[i]
@@ -1732,10 +1765,11 @@ def compile_orca_3mf(
             )
 
             inst_placements = assembly_instance_placements[a_idx]
-            for px, py in inst_placements:
+            world_placements = assembly_world_placements[a_idx]
+            for wx, wy in world_placements:
                 build_item_lines.append(
                     f'    <item objectid="{assembly_obj_id}" p:UUID="{_deterministic_uuid(build_uuid_cursor)}" '
-                    f'transform="1 0 0 0 1 0 0 0 1 {px:.2f} {py:.2f} 0" printable="1"/>'
+                    f'transform="1 0 0 0 1 0 0 0 1 {wx:.2f} {wy:.2f} 0" printable="1"/>'
                 )
                 build_uuid_cursor += 1
 
@@ -1774,7 +1808,7 @@ def compile_orca_3mf(
             assembly_name=assembly_name,
             plate_center=plate_center,
             assemblies=assemblies,
-            assembly_instance_placements=assembly_instance_placements,
+            assembly_instance_placements=assembly_world_placements,
             cfg_cache=cfg_cache,
             assembly_overrides_out=asm_overrides_out,
             assembly_extruders_out=asm_extruders_out,
@@ -3429,7 +3463,7 @@ def _compute_plugin_cache_key(
 ) -> str:
     """Short deterministic hash isolating cache dirs by config, bed size, and STL tolerances."""
     raw = (
-        f"{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v2|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
