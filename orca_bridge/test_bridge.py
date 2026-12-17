@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -182,7 +183,7 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             # Shift must be exact -12.0 in Z and centered from X=[20..80], Y=[10..50]
             self.assertEqual(meta["ground_shift_mm"], [-50.0, -30.0, -12.0])
 
-            # Verify OPC archive layout and parse every XML entry
+            # Verify OPC archive layout and parse every XML / JSON entry
             expected_entries = {
                 "[Content_Types].xml",
                 "_rels/.rels",
@@ -190,12 +191,17 @@ class TestOrcaBridgeMVP(unittest.TestCase):
                 "3D/_rels/3dmodel.model.rels",
                 "3D/Objects/object_1.model",
                 "Metadata/model_settings.config",
+                "Metadata/project_settings.config",
+                "Metadata/slice_info.config",
             }
             with zipfile.ZipFile(out_3mf, "r") as zf:
                 names = set(zf.namelist())
                 self.assertEqual(names, expected_entries)
                 for entry in expected_entries:
-                    ET.fromstring(zf.read(entry))
+                    if entry == "Metadata/project_settings.config":
+                        json.loads(zf.read(entry).decode("utf-8"))
+                    else:
+                        ET.fromstring(zf.read(entry))
 
                 # Inspect object_1.model vertices & bounds
                 ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
@@ -219,7 +225,7 @@ class TestOrcaBridgeMVP(unittest.TestCase):
 
             # Verify Milestone 1 probe_orca inspector parses all 3 parts and overrides
             report = inspect_3mf(out_3mf)
-            self.assertEqual(report["entry_count"], 6)
+            self.assertEqual(report["entry_count"], 8)
             self.assertEqual(report["root_metadata"].get("OrcaSlicer"), "2.5.3")
             self.assertEqual(report["root_metadata"].get("BambuStudio:3mfVersion"), "1")
             self.assertEqual(len(report["parts"]), 3)
@@ -909,7 +915,10 @@ class TestOrcaBridgeMVP(unittest.TestCase):
                 self.assertIn("3D/Objects/object_1.model", names)
                 self.assertIn("3D/Objects/object_2.model", names)
                 for entry in names:
-                    ET.fromstring(zf.read(entry))
+                    if entry == "Metadata/project_settings.config":
+                        json.loads(zf.read(entry).decode("utf-8"))
+                    else:
+                        ET.fromstring(zf.read(entry))
 
                 # Verify relationships reference both object files
                 rels = ET.fromstring(zf.read("3D/_rels/3dmodel.model.rels"))
@@ -2104,6 +2113,10 @@ class TestOrcaBridgeUpgrades(unittest.TestCase):
             with zipfile.ZipFile(out_3mf, "r") as zf:
                 root_xml = zf.read("3D/3dmodel.model").decode("utf-8")
                 ms_xml = zf.read("Metadata/model_settings.config").decode("utf-8")
+                ps_data = json.loads(zf.read("Metadata/project_settings.config").decode("utf-8"))
+                self.assertEqual(ps_data["from"], "project")
+                self.assertEqual(ps_data["printable_area"], ["0x0", "180x0", "180x180", "0x180"])
+                self.assertIn("Metadata/slice_info.config", zf.namelist())
 
             # Plate 1 world item at (90, 90); Plate 2 world item at (90 + 216 = 306, 90)
             self.assertIn('transform="1 0 0 0 1 0 0 0 1 90.00 90.00 0"', root_xml)

@@ -44,6 +44,7 @@ valid Orca-native .3mf OPC archive.
 
 
 from dataclasses import dataclass
+import json
 import math
 from pathlib import Path
 import re
@@ -122,7 +123,7 @@ RESERVED_CONFIG_KEYS = frozenset(
         "plate_origin_y",
     }
 )
-THREEMF_SCHEMA_VERSION = "v3"
+THREEMF_SCHEMA_VERSION = "v4"
 _TEXT_LABEL_KEYS = frozenset(
     {
         "name",
@@ -1959,11 +1960,45 @@ def compile_orca_3mf(
             ]
         )
 
+        # Minimal project metadata so OrcaSlicer GUI recognizes this .3mf as a project
+        # (creating all <plate> entries, preserving world plate offsets, and loading
+        # Metadata/custom_gcode_per_layer.xml pauses) without overriding the user's
+        # active printer/process/filament presets.
+        project_settings_json = (
+            json.dumps(
+                {
+                    "from": "project",
+                    "name": "project_settings",
+                    "printable_area": [
+                        "0x0",
+                        f"{bed_w:g}x0",
+                        f"{bed_w:g}x{bed_d:g}",
+                        f"0x{bed_d:g}",
+                    ],
+                    "version": "02.08.01.55",
+                },
+                indent=2,
+            )
+            + "\n"
+        )
+        slice_info_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            "<config>\n"
+            "  <header>\n"
+            '    <header_item key="X-BBL-Client-Type" value="slicer"/>\n'
+            '    <header_item key="X-BBL-Client-Version" value="02.08.01.55"/>\n'
+            '    <header_item key="OrcaSlicer-Version" value="2.5.3"/>\n'
+            "  </header>\n"
+            "</config>\n"
+        )
+
         zf.writestr("[Content_Types].xml", content_types_xml)
         zf.writestr("_rels/.rels", root_rels_xml)
         zf.writestr("3D/3dmodel.model", root_model_xml)
         zf.writestr("3D/_rels/3dmodel.model.rels", model_rels_xml)
         zf.writestr("Metadata/model_settings.config", model_settings_xml)
+        zf.writestr("Metadata/project_settings.config", project_settings_json)
+        zf.writestr("Metadata/slice_info.config", slice_info_xml)
         if resolved_pauses:
             plate_ext_counts: dict[int, int] = {}
             for pid_k, idxs_k in plate_asm_indices.items():
@@ -4080,7 +4115,7 @@ def _compute_plugin_cache_key(
 ) -> str:
     """Short deterministic hash isolating cache dirs by config, bed size, and STL tolerances."""
     raw = (
-        f"v3|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v4|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]

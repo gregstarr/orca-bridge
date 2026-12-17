@@ -87,7 +87,7 @@ def compile_onshape_studio_to_3mf(
     bed_w = float(cfg["build_plate"]["width_mm"])
     bed_d = float(cfg["build_plate"]["depth_mm"])
 
-    cache_sig = f"v3|{configuration}|{angle_tol}|{chord_tol}|{bed_w}x{bed_d}"
+    cache_sig = f"v4|{configuration}|{angle_tol}|{chord_tol}|{bed_w}x{bed_d}"
     cache_key = hashlib.sha256(cache_sig.encode("utf-8")).hexdigest()[:12]
 
     owned_client = client is None

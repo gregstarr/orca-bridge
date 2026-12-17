@@ -124,7 +124,7 @@ def _compute_plugin_cache_key(
 ) -> str:
     """Short deterministic hash isolating cache dirs by config, bed size, and STL tolerances."""
     raw = (
-        f"v3|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v4|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
