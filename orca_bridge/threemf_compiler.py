@@ -2081,18 +2081,42 @@ def compile_orca_3mf(
             "version": "02.08.01.55",
         }
         presets_in = project_presets if isinstance(project_presets, dict) else {}
-        printer_id = str(presets_in.get("printer_settings_id") or "").strip()
-        print_id = str(presets_in.get("print_settings_id") or "").strip()
+
+        def _strip_outer_quotes(val: Any) -> str:
+            s = str(val or "").strip()
+            if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+                s = s[1:-1].replace('\\"', '"').replace("\\\\", "\\").strip()
+            return s
+
+        printer_id = _strip_outer_quotes(presets_in.get("printer_settings_id"))
+        print_id = _strip_outer_quotes(presets_in.get("print_settings_id"))
         raw_fils = presets_in.get("filament_settings_id")
         fil_ids: list[str] = []
         if isinstance(raw_fils, str):
-            if raw_fils.strip():
-                fil_ids = [raw_fils.strip()]
+            s_fil = _strip_outer_quotes(raw_fils)
+            if s_fil:
+                fil_ids = [s_fil]
         elif isinstance(raw_fils, (list, tuple)):
-            fil_ids = [str(f).strip() for f in raw_fils if str(f or "").strip()]
+            fil_ids = [
+                _strip_outer_quotes(f)
+                for f in raw_fils
+                if _strip_outer_quotes(f)
+            ]
 
         if printer_id and not _is_project_preset_name(printer_id):
             project_settings_payload["printer_settings_id"] = printer_id
+            for scalar_key in ("printer_model", "printer_variant", "printer_technology"):
+                sval = _strip_outer_quotes(presets_in.get(scalar_key))
+                if sval:
+                    project_settings_payload[scalar_key] = sval
+            for list_key in ("nozzle_diameter", "nozzle_type"):
+                raw_lv = presets_in.get(list_key)
+                if isinstance(raw_lv, str) and _strip_outer_quotes(raw_lv):
+                    project_settings_payload[list_key] = [_strip_outer_quotes(raw_lv)]
+                elif isinstance(raw_lv, (list, tuple)):
+                    cleaned_lv = [_strip_outer_quotes(x) for x in raw_lv if _strip_outer_quotes(x)]
+                    if cleaned_lv:
+                        project_settings_payload[list_key] = cleaned_lv
         else:
             project_settings_payload["printable_area"] = [
                 "0x0",
@@ -2108,6 +2132,19 @@ def compile_orca_3mf(
                 while len(clean_fils) < max_extruder_used:
                     clean_fils.append(clean_fils[0])
                 project_settings_payload["filament_settings_id"] = clean_fils
+                for fil_list_key in ("filament_colour", "filament_type"):
+                    raw_flv = presets_in.get(fil_list_key)
+                    cleaned_flv: list[str] = []
+                    if isinstance(raw_flv, str) and _strip_outer_quotes(raw_flv):
+                        cleaned_flv = [_strip_outer_quotes(raw_flv)]
+                    elif isinstance(raw_flv, (list, tuple)):
+                        cleaned_flv = [
+                            _strip_outer_quotes(x) for x in raw_flv if _strip_outer_quotes(x)
+                        ]
+                    if cleaned_flv:
+                        while len(cleaned_flv) < len(clean_fils):
+                            cleaned_flv.append(cleaned_flv[0])
+                        project_settings_payload[fil_list_key] = cleaned_flv[: len(clean_fils)]
 
         project_settings_json = json.dumps(project_settings_payload, indent=2) + "\n"
         slice_info_xml = (

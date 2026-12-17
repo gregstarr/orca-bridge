@@ -936,13 +936,26 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                 {
                     "printer_settings_id": "Prusa MINI 0.4 nozzle - greg",
                     "print_settings_id": "0.20mm Standard @MINI - Copy",
-                    "filament_settings_id": ["PETG MINI GREG"],
+                    "filament_settings_id": '"PETG MINI GREG";"PLA Support"',
+                    "printer_model": "Prusa MINI",
+                    "printer_variant": "0.4",
+                    "printer_technology": "FFF",
+                    "nozzle_diameter": "0.4",
+                    "nozzle_type": "brass",
+                    "filament_colour": '"#26A69A";"#FF0000"',
+                    "filament_type": "PETG;PLA",
                 }
             )
             detected = mod._detect_host_orca_presets()
             self.assertEqual(detected["printer_settings_id"], "Prusa MINI 0.4 nozzle - greg")
             self.assertEqual(detected["print_settings_id"], "0.20mm Standard @MINI - Copy")
-            self.assertEqual(detected["filament_settings_id"], ["PETG MINI GREG"])
+            self.assertEqual(detected["filament_settings_id"], ["PETG MINI GREG", "PLA Support"])
+            self.assertEqual(detected["printer_model"], "Prusa MINI")
+            self.assertEqual(detected["printer_variant"], "0.4")
+            self.assertEqual(detected["nozzle_type"], ["brass"])
+            self.assertEqual(detected["nozzle_diameter"], ["0.4"])
+            self.assertEqual(detected["filament_colour"], ["#26A69A", "#FF0000"])
+            self.assertEqual(detected["filament_type"], ["PETG", "PLA"])
 
             # Project-embedded (.3mf) names must be filtered out
             fake_orca.host.preset_bundle = lambda: FakePresetBundle(

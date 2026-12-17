@@ -2114,18 +2114,42 @@ def compile_orca_3mf(
             "version": "02.08.01.55",
         }
         presets_in = project_presets if isinstance(project_presets, dict) else {}
-        printer_id = str(presets_in.get("printer_settings_id") or "").strip()
-        print_id = str(presets_in.get("print_settings_id") or "").strip()
+
+        def _strip_outer_quotes(val: Any) -> str:
+            s = str(val or "").strip()
+            if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+                s = s[1:-1].replace('\\"', '"').replace("\\\\", "\\").strip()
+            return s
+
+        printer_id = _strip_outer_quotes(presets_in.get("printer_settings_id"))
+        print_id = _strip_outer_quotes(presets_in.get("print_settings_id"))
         raw_fils = presets_in.get("filament_settings_id")
         fil_ids: list[str] = []
         if isinstance(raw_fils, str):
-            if raw_fils.strip():
-                fil_ids = [raw_fils.strip()]
+            s_fil = _strip_outer_quotes(raw_fils)
+            if s_fil:
+                fil_ids = [s_fil]
         elif isinstance(raw_fils, (list, tuple)):
-            fil_ids = [str(f).strip() for f in raw_fils if str(f or "").strip()]
+            fil_ids = [
+                _strip_outer_quotes(f)
+                for f in raw_fils
+                if _strip_outer_quotes(f)
+            ]
 
         if printer_id and not _is_project_preset_name(printer_id):
             project_settings_payload["printer_settings_id"] = printer_id
+            for scalar_key in ("printer_model", "printer_variant", "printer_technology"):
+                sval = _strip_outer_quotes(presets_in.get(scalar_key))
+                if sval:
+                    project_settings_payload[scalar_key] = sval
+            for list_key in ("nozzle_diameter", "nozzle_type"):
+                raw_lv = presets_in.get(list_key)
+                if isinstance(raw_lv, str) and _strip_outer_quotes(raw_lv):
+                    project_settings_payload[list_key] = [_strip_outer_quotes(raw_lv)]
+                elif isinstance(raw_lv, (list, tuple)):
+                    cleaned_lv = [_strip_outer_quotes(x) for x in raw_lv if _strip_outer_quotes(x)]
+                    if cleaned_lv:
+                        project_settings_payload[list_key] = cleaned_lv
         else:
             project_settings_payload["printable_area"] = [
                 "0x0",
@@ -2141,6 +2165,19 @@ def compile_orca_3mf(
                 while len(clean_fils) < max_extruder_used:
                     clean_fils.append(clean_fils[0])
                 project_settings_payload["filament_settings_id"] = clean_fils
+                for fil_list_key in ("filament_colour", "filament_type"):
+                    raw_flv = presets_in.get(fil_list_key)
+                    cleaned_flv: list[str] = []
+                    if isinstance(raw_flv, str) and _strip_outer_quotes(raw_flv):
+                        cleaned_flv = [_strip_outer_quotes(raw_flv)]
+                    elif isinstance(raw_flv, (list, tuple)):
+                        cleaned_flv = [
+                            _strip_outer_quotes(x) for x in raw_flv if _strip_outer_quotes(x)
+                        ]
+                    if cleaned_flv:
+                        while len(cleaned_flv) < len(clean_fils):
+                            cleaned_flv.append(cleaned_flv[0])
+                        project_settings_payload[fil_list_key] = cleaned_flv[: len(clean_fils)]
 
         project_settings_json = json.dumps(project_settings_payload, indent=2) + "\n"
         slice_info_xml = (
@@ -4877,9 +4914,59 @@ def _call_export_studio(
     return str(res_mid), list(res_parts), [], [], 2 + len(res_parts)
 
 
+def _unquote_orca_value(value: Any) -> str:
+    """Strip matching outer double-quotes and unescape OrcaSlicer INI-serialized strings."""
+    text = str(value or "").strip()
+    if len(text) >= 2 and text[0] == '"' and text[-1] == '"':
+        text = text[1:-1].replace('\\"', '"').replace("\\\\", "\\").strip()
+    return text
+
+
+def _parse_orca_serialized_list(raw: Any, *, split_commas: bool = False) -> list[str]:
+    """Parse an OrcaSlicer full_config_value() vector (e.g. '"PETG MINI GREG";"PLA"') into a list."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return [s for s in (_unquote_orca_value(item) for item in raw) if s]
+    text = str(raw).strip()
+    if not text:
+        return []
+    items: list[str] = []
+    cur: list[str] = []
+    in_quotes = False
+    i = 0
+    delims = {";", ","} if split_commas else {";"}
+    while i < len(text):
+        ch = text[i]
+        if in_quotes:
+            if ch == "\\" and i + 1 < len(text):
+                cur.append(text[i + 1])
+                i += 2
+                continue
+            if ch == '"':
+                in_quotes = False
+            else:
+                cur.append(ch)
+        else:
+            if ch == '"':
+                in_quotes = True
+            elif ch in delims:
+                token = "".join(cur).strip()
+                if token:
+                    items.append(token)
+                cur = []
+            else:
+                cur.append(ch)
+        i += 1
+    token = "".join(cur).strip()
+    if token:
+        items.append(token)
+    return items
+
+
 def _clean_preset_id(value: Any) -> str:
     """Return a clean preset name, filtering out empty or project-embedded (.3mf) names."""
-    text = str(value or "").strip()
+    text = _unquote_orca_value(value)
     if not text:
         return ""
     lower = text.lower()
@@ -4953,17 +5040,11 @@ def _detect_host_orca_presets() -> dict[str, Any]:
         "prints"
     )
 
-    fil_ids: list[str] = []
-    raw_fil = _read_full("filament_settings_id")
-    if isinstance(raw_fil, str):
-        cleaned = _clean_preset_id(raw_fil)
-        if cleaned:
-            fil_ids.append(cleaned)
-    elif isinstance(raw_fil, (list, tuple)):
-        for item in raw_fil:
-            cleaned = _clean_preset_id(item)
-            if cleaned:
-                fil_ids.append(cleaned)
+    fil_ids: list[str] = [
+        cleaned
+        for item in _parse_orca_serialized_list(_read_full("filament_settings_id"))
+        if (cleaned := _clean_preset_id(item))
+    ]
 
     if not fil_ids:
         raw_fp = getattr(bundle, "filament_presets", None)
@@ -4985,10 +5066,22 @@ def _detect_host_orca_presets() -> dict[str, Any]:
     result: dict[str, Any] = {}
     if printer_id:
         result["printer_settings_id"] = printer_id
+        for scalar_key in ("printer_model", "printer_variant", "printer_technology"):
+            sval = _unquote_orca_value(_read_full(scalar_key))
+            if sval:
+                result[scalar_key] = sval
+        for list_key in ("nozzle_diameter", "nozzle_type"):
+            lvals = _parse_orca_serialized_list(_read_full(list_key), split_commas=True)
+            if lvals:
+                result[list_key] = lvals
     if print_id:
         result["print_settings_id"] = print_id
     if fil_ids:
         result["filament_settings_id"] = fil_ids
+        for fil_list_key in ("filament_colour", "filament_type"):
+            fvals = _parse_orca_serialized_list(_read_full(fil_list_key))
+            if fvals:
+                result[fil_list_key] = fvals
     return result
 
 
@@ -6272,7 +6365,18 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             project_presets: dict[str, Any] = dict(host_presets or {})
             saved_presets = settings.get("last_presets")
             if isinstance(saved_presets, dict):
-                for key in ("printer_settings_id", "print_settings_id", "filament_settings_id"):
+                for key in (
+                    "printer_settings_id",
+                    "print_settings_id",
+                    "filament_settings_id",
+                    "printer_model",
+                    "printer_variant",
+                    "printer_technology",
+                    "nozzle_diameter",
+                    "nozzle_type",
+                    "filament_colour",
+                    "filament_type",
+                ):
                     if not project_presets.get(key) and saved_presets.get(key):
                         project_presets[key] = saved_presets[key]
             cache_key = _compute_plugin_cache_key(
