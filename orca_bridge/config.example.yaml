@@ -1,0 +1,35 @@
+# OrcaBridge Local Daemon Configuration Template
+# Copy this file to config.yaml and fill in your local OrcaSlicer binary & preset paths.
+
+server:
+  host: "127.0.0.1"
+  port: 8765
+
+orca:
+  # Windows example: "C:/Program Files/OrcaSlicer/orca-slicer.exe"
+  # macOS example:   "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
+  # Linux example:   "/usr/bin/orca-slicer"
+  binary: "/path/to/orca-slicer"
+  # Optional explicit OrcaSlicer data directory (auto-detected from preset paths if omitted)
+  # datadir: "/path/to/OrcaSlicer"
+  printer_json: "/path/to/OrcaSlicer/user/default/machine/YourPrinter.json"
+  process_json: "/path/to/OrcaSlicer/user/default/process/0.20mm Standard.json"
+  # Single filament preset:
+  filament_json: "/path/to/OrcaSlicer/user/default/filament/Generic PLA.json"
+  # Or multiple AMS / multi-extruder filament presets (overrides filament_json when non-empty):
+  # filament_jsons:
+  #   - "/path/to/OrcaSlicer/user/default/filament/Generic PLA.json"
+  #   - "/path/to/OrcaSlicer/user/default/filament/Support PLA.json"
+  arrange: 0
+
+build_plate:
+  width_mm: 180
+  depth_mm: 180
+
+cache:
+  root_dir: "~/3dp_bridge"
+
+onshape:
+  base_url: "https://cad.onshape.com"
+  stl_angle_tolerance: 0.08
+  stl_chord_tolerance: 0.02

@@ -1,13 +1,14 @@
 """Milestone 1 Ground-Truth Orca .3mf & CLI Probe.
 
 Usage:
-  python3 probe_orca.py inspect path/to/reference.3mf
-  python3 probe_orca.py cli-check --orca "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
+  python3 probe_orca.py inspect path/to/reference.3mf [--dump-xml]
+  python3 probe_orca.py cli-check --orca "/path/to/orca-slicer" [--datadir "/path/to/OrcaSlicer"]
+  python3 probe_orca.py make-sample [samples/compiled_reference.3mf]
   python3 probe_orca.py slice-test --config config.yaml --input samples/compiled_reference.3mf
 
 Inspects a .3mf saved from your installed Orca Slicer version and prints the exact
-archive tree, 3D/3dmodel.model structure, and Metadata/model_settings.config XML so
-any version-specific XML or CLI flag differences can be confirmed immediately.
+archive tree, 3D/3dmodel.model structure, Metadata/model_settings.config XML (including
+multi-plate blocks), and Metadata/custom_gcode_per_layer.xml print pauses.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -42,33 +44,80 @@ def inspect_3mf(path: Path) -> dict:
             if "Metadata/slice_info.config" in entries
             else None
         )
+        custom_gcode_xml = (
+            zf.read("Metadata/custom_gcode_per_layer.xml").decode("utf-8", errors="replace")
+            if "Metadata/custom_gcode_per_layer.xml" in entries
+            else None
+        )
 
     objects: list[dict] = []
     parts: list[dict] = []
+    plates: list[dict] = []
+    pauses: list[dict] = []
+    xml_errors: list[str] = []
+
     if model_settings:
-        root = ET.fromstring(model_settings)
-        for obj in root.findall("object"):
-            obj_id = obj.attrib.get("id", "")
-            obj_meta = {
-                m.attrib["key"]: m.attrib.get("value", "")
-                for m in obj.findall("metadata")
-                if "key" in m.attrib
-            }
-            objects.append({"object_id": obj_id, "metadata": obj_meta})
-            for part in obj.findall("part"):
-                meta = {
+        try:
+            root = ET.fromstring(model_settings)
+            for obj in root.findall("object"):
+                obj_id = obj.attrib.get("id", "")
+                obj_meta = {
                     m.attrib["key"]: m.attrib.get("value", "")
-                    for m in part.findall("metadata")
+                    for m in obj.findall("metadata")
                     if "key" in m.attrib
                 }
-                parts.append(
-                    {
-                        "object_id": obj_id,
-                        "part_id": part.attrib.get("id", ""),
-                        "subtype": part.attrib.get("subtype", ""),
-                        "metadata": meta,
+                objects.append({"object_id": obj_id, "metadata": obj_meta})
+                for part in obj.findall("part"):
+                    meta = {
+                        m.attrib["key"]: m.attrib.get("value", "")
+                        for m in part.findall("metadata")
+                        if "key" in m.attrib
                     }
-                )
+                    parts.append(
+                        {
+                            "object_id": obj_id,
+                            "part_id": part.attrib.get("id", ""),
+                            "subtype": part.attrib.get("subtype", ""),
+                            "metadata": meta,
+                        }
+                    )
+            for plate in root.findall("plate"):
+                plate_meta = {
+                    m.attrib["key"]: m.attrib.get("value", "")
+                    for m in plate.findall("metadata")
+                    if "key" in m.attrib
+                }
+                instances = [
+                    {
+                        m.attrib["key"]: m.attrib.get("value", "")
+                        for m in mi.findall("metadata")
+                        if "key" in m.attrib
+                    }
+                    for mi in plate.findall("model_instance")
+                ]
+                plates.append({"metadata": plate_meta, "model_instances": instances})
+        except ET.ParseError as exc:
+            xml_errors.append(f"Metadata/model_settings.config: {exc}")
+
+    if custom_gcode_xml:
+        try:
+            cg_root = ET.fromstring(custom_gcode_xml)
+            for plate in cg_root.findall("plate"):
+                info = plate.find("plate_info")
+                plate_id = info.attrib.get("id", "1") if info is not None else "1"
+                for layer in plate.findall("layer"):
+                    pauses.append(
+                        {
+                            "plate_id": plate_id,
+                            "top_z": layer.attrib.get("top_z", ""),
+                            "type": layer.attrib.get("type", ""),
+                            "extruder": layer.attrib.get("extruder", ""),
+                            "extra": layer.attrib.get("extra", ""),
+                            "gcode": layer.attrib.get("gcode", ""),
+                        }
+                    )
+        except ET.ParseError as exc:
+            xml_errors.append(f"Metadata/custom_gcode_per_layer.xml: {exc}")
 
     root_metadata: dict[str, str] = {}
     if root_model:
@@ -77,8 +126,8 @@ def inspect_3mf(path: Path) -> dict:
             for child in rm_root:
                 if child.tag.endswith("metadata") and "name" in child.attrib:
                     root_metadata[child.attrib["name"]] = (child.text or "").strip()
-        except ET.ParseError:
-            pass
+        except ET.ParseError as exc:
+            xml_errors.append(f"3D/3dmodel.model: {exc}")
 
     return {
         "file": str(path),
@@ -87,21 +136,31 @@ def inspect_3mf(path: Path) -> dict:
         "root_metadata": root_metadata,
         "objects": objects,
         "parts": parts,
+        "plates": plates,
+        "pauses": pauses,
+        "xml_errors": xml_errors,
         "has_root_model": root_model is not None,
         "has_model_settings": model_settings is not None,
         "has_slice_info": slice_info is not None,
+        "has_custom_gcode_per_layer": custom_gcode_xml is not None,
         "model_settings_xml": model_settings,
         "root_model_xml": root_model,
+        "custom_gcode_xml": custom_gcode_xml,
     }
 
 
-def check_orca_cli(binary: str) -> dict:
+def check_orca_cli(binary: str, datadir: str | None = None) -> dict:
     bin_path = Path(binary).expanduser()
     if not bin_path.exists():
         return {"exists": False, "binary": str(bin_path), "flags": {}}
 
+    cmd = [str(bin_path)]
+    if datadir:
+        cmd.extend(["--datadir", str(Path(datadir).expanduser().resolve())])
+    cmd.append("--help")
+
     proc = subprocess.run(
-        [str(bin_path), "--help"],
+        cmd,
         capture_output=True,
         text=True,
         timeout=20,
@@ -109,6 +168,7 @@ def check_orca_cli(binary: str) -> dict:
     )
     help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
     expected_flags = [
+        "--datadir",
         "--load-settings",
         "--load-filaments",
         "--arrange",
@@ -118,6 +178,7 @@ def check_orca_cli(binary: str) -> dict:
     return {
         "exists": True,
         "binary": str(bin_path),
+        "datadir": str(Path(datadir).expanduser().resolve()) if datadir else None,
         "returncode": proc.returncode,
         "flags": {flag: (flag in help_text) for flag in expected_flags},
     }
@@ -197,16 +258,55 @@ def build_reference_sample_3mf(output_path: Path) -> dict:
     return compile_orca_3mf(parts, output_path=output_path, assembly_name="Print_Prep")
 
 
+def run_slice_test(config_path: Path, input_3mf: Path, out_dir: Path | None = None) -> dict:
+    """Slice a sample .3mf headlessly using config.yaml and return stats + DRC."""
+    import yaml
+    from orca_runner import run_headless_slice
+
+    with config_path.open("r", encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh)
+
+    orca_cfg = cfg["orca"]
+    filaments = orca_cfg.get("filament_jsons") or orca_cfg["filament_json"]
+    report = inspect_3mf(input_3mf)
+    plate_count = max(1, len(report.get("plates") or []))
+
+    target_dir = out_dir or Path(tempfile.mkdtemp(prefix="orca_probe_slice_"))
+    res = run_headless_slice(
+        orca_binary=orca_cfg["binary"],
+        printer_json=orca_cfg["printer_json"],
+        process_json=orca_cfg["process_json"],
+        filament_json=filaments,
+        compiled_3mf=input_3mf,
+        output_dir=target_dir,
+        arrange=int(orca_cfg.get("arrange", 0)),
+        datadir=orca_cfg.get("datadir"),
+        plate_count=plate_count,
+    )
+    return {
+        "sliced_3mf": str(res.sliced_3mf_path),
+        "gcode_path": str(res.gcode_path),
+        "plates_gcode": {str(k): str(v) for k, v in res.plates_gcode.items()},
+        "stats": res.stats,
+        "drc": res.drc,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="OrcaBridge Milestone 1 .3mf & CLI Probe")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_inspect = sub.add_parser("inspect", help="Inspect a .3mf archive structure & XML")
     p_inspect.add_argument("path", type=Path, help="Path to .3mf or .gcode.3mf file")
-    p_inspect.add_argument("--dump-xml", action="store_true", help="Print 3dmodel.model and model_settings.config")
+    p_inspect.add_argument(
+        "--dump-xml",
+        action="store_true",
+        help="Print 3dmodel.model, model_settings.config, and custom_gcode_per_layer.xml",
+    )
 
     p_cli = sub.add_parser("cli-check", help="Check installed orca-slicer CLI flags")
     p_cli.add_argument("--orca", required=True, help="Path to OrcaSlicer binary")
+    p_cli.add_argument("--datadir", default=None, help="Optional OrcaSlicer data directory")
 
     p_sample = sub.add_parser(
         "make-sample",
@@ -219,6 +319,14 @@ def main(argv: list[str] | None = None) -> int:
         default=Path("samples/compiled_reference.3mf"),
         help="Destination .3mf path",
     )
+
+    p_slice = sub.add_parser(
+        "slice-test",
+        help="Run a headless Orca CLI slice smoke test on a .3mf using config.yaml",
+    )
+    p_slice.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml")
+    p_slice.add_argument("--input", type=Path, required=True, help="Path to input .3mf")
+    p_slice.add_argument("--out", type=Path, default=None, help="Optional output directory")
 
     args = parser.parse_args(argv)
 
@@ -233,16 +341,24 @@ def main(argv: list[str] | None = None) -> int:
             if report["model_settings_xml"]:
                 print("\n--- Metadata/model_settings.config ---")
                 print(report["model_settings_xml"])
+            if report["custom_gcode_xml"]:
+                print("\n--- Metadata/custom_gcode_per_layer.xml ---")
+                print(report["custom_gcode_xml"])
         return 0
 
     if args.command == "cli-check":
-        res = check_orca_cli(args.orca)
+        res = check_orca_cli(args.orca, datadir=args.datadir)
         print(json.dumps(res, indent=2))
         return 0 if res["exists"] and all(res["flags"].values()) else 1
 
     if args.command == "make-sample":
         meta = build_reference_sample_3mf(args.output)
         print(json.dumps(meta, indent=2))
+        return 0
+
+    if args.command == "slice-test":
+        res = run_slice_test(args.config, args.input, out_dir=args.out)
+        print(json.dumps(res, indent=2))
         return 0
 
     return 1

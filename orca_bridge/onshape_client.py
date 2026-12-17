@@ -1,28 +1,76 @@
 """Onshape REST API client with deterministic microversion locking.
 
 Locks the active workspace or version to an immutable microversionId before calling
-/parts, /featurescript (to read back per-body 'orca_config' attributes), and per-part
-binary STL export so transientId -> partId alignment is guaranteed 1-to-1.
+/parts, /featurescript (to read back per-body 'orca_config', Composite Parts, and
+face 'orca_pause' attributes in one call), and bulk/parallel STL export so
+transientId -> partId alignment is guaranteed 1-to-1.
+
+100% pure-stdlib compatible (uses httpx when installed with automatic stdlib urllib
+fallback) so orca_plugin/build_plugin.py can bundle it into OrcaSlicer's embedded Python.
 """
 
 from __future__ import annotations
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
+import gzip
+import json
 import os
 from pathlib import Path
+import re
+import threading
+import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urljoin, urlparse
+
+
+ONSHAPE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+VALID_WVM_VALUES = frozenset({"w", "v", "m"})
+
+
+def validate_onshape_id(value: str, label: str = "id") -> str:
+    """Strictly validate an Onshape document/workspace/version/microversion/element ID."""
+    cleaned = (value or "").strip()
+    if (
+        not cleaned
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or not ONSHAPE_ID_RE.match(cleaned)
+    ):
+        raise ValueError(
+            f"Invalid Onshape {label} '{value}': expected alphanumeric/._- token without path separators."
+        )
+    return cleaned
+
+
+def validate_onshape_target(
+    did: str,
+    wvm: str,
+    wvmid: str,
+    eid: str | None = None,
+) -> tuple[str, str, str, str]:
+    """Validate did, wvm ('w'|'v'|'m'), wvmid, and optional eid."""
+    v_did = validate_onshape_id(did, "did")
+    v_wvm = (wvm or "").strip()
+    if v_wvm not in VALID_WVM_VALUES:
+        raise ValueError(f"Invalid Onshape wvm '{wvm}': expected 'w', 'v', or 'm'.")
+    v_wvmid = validate_onshape_id(wvmid, "wvmid")
+    v_eid = validate_onshape_id(eid, "eid") if eid is not None else ""
+    return v_did, v_wvm, v_wvmid, v_eid
 
 
 EVAL_ORCA_CONFIG_FS = """function(context is Context, queries)
 {
-    var result = {};
-    var query = qHasAttribute(
+    var configs = {};
+    var allComposites = qBodyType(qEverything(EntityType.BODY), BodyType.COMPOSITE);
+    var allCandidateBodies = qUnion([
         qAllModifiableSolidBodies(),
-        "orca_config"
-    );
-    var taggedBodies = evaluateQuery(context, query);
+        qContainedInCompositeParts(allComposites)
+    ]);
+    var taggedBodies = evaluateQuery(context, qHasAttribute(allCandidateBodies, "orca_config"));
     var tids = transientQueriesToStrings(taggedBodies);
     for (var i = 0; i < size(taggedBodies); i += 1)
     {
@@ -32,11 +80,151 @@ EVAL_ORCA_CONFIG_FS = """function(context is Context, queries)
         });
         if (size(attrs) > 0)
         {
-            // Last applied OrcaPartConfig wins
-            result[tids[i]] = attrs[size(attrs) - 1];
+            var merged = {};
+            for (var a in attrs)
+            {
+                if (a is map)
+                {
+                    for (var entry in a)
+                    {
+                        merged[entry.key] = entry.value;
+                    }
+                }
+            }
+            configs[tids[i]] = merged;
         }
     }
-    return result;
+
+    var composites = [];
+    var compBodies = evaluateQuery(context, allComposites);
+    var compTids = transientQueriesToStrings(compBodies);
+    for (var c = 0; c < size(compBodies); c += 1)
+    {
+        var compBody = compBodies[c];
+        var compName = "";
+        try silent
+        {
+            var rawName = getProperty(context, {
+                "entity" : compBody,
+                "propertyType" : PropertyType.NAME
+            });
+            if (rawName is string)
+            {
+                compName = rawName;
+            }
+        }
+        var constituents = evaluateQuery(context, qContainedInCompositeParts(compBody));
+        var constituentTids = transientQueriesToStrings(constituents);
+        var compAttrs = getAttributes(context, {
+            "entities" : compBody,
+            "name" : "orca_config"
+        });
+        var compCfg = {};
+        for (var ca in compAttrs)
+        {
+            if (ca is map)
+            {
+                for (var centry in ca)
+                {
+                    compCfg[centry.key] = centry.value;
+                }
+            }
+        }
+        composites = append(composites, {
+            "composite_id" : compTids[c],
+            "name" : compName,
+            "constituent_ids" : constituentTids,
+            "orca_config" : compCfg
+        });
+    }
+
+    var pauses = [];
+    var pauseFaces = evaluateQuery(context, qHasAttribute(qEverything(EntityType.FACE), "orca_pause"));
+    for (var f = 0; f < size(pauseFaces); f += 1)
+    {
+        var face = pauseFaces[f];
+        var pAttrs = getAttributes(context, {
+            "entities" : face,
+            "name" : "orca_pause"
+        });
+        if (size(pAttrs) == 0)
+        {
+            continue;
+        }
+        var pCfg = {};
+        for (var pa in pAttrs)
+        {
+            if (pa is map)
+            {
+                for (var pentry in pa)
+                {
+                    pCfg[pentry.key] = pentry.value;
+                }
+            }
+        }
+        var ownerBodies = evaluateQuery(context, qOwnerBody(face));
+        var ownerTids = transientQueriesToStrings(ownerBodies);
+        var ownerId = size(ownerTids) > 0 ? ownerTids[0] : "";
+
+        var bbox = undefined;
+        try silent
+        {
+            bbox = evBox3d(context, {
+                "topology" : face,
+                "tight" : true
+            });
+        }
+        if (bbox == undefined)
+        {
+            try silent
+            {
+                bbox = evBox3d(context, {
+                    "topology" : face,
+                    "tight" : false
+                });
+            }
+        }
+        if (bbox == undefined)
+        {
+            continue;
+        }
+        var zMinMm = (bbox.minCorner[2] / meter) * 1000.0;
+        var zMaxMm = (bbox.maxCorner[2] / meter) * 1000.0;
+        var mode = (pCfg["mode"] is string) ? pCfg["mode"] : "at_face";
+        var zMm = (zMinMm + zMaxMm) * 0.5;
+        if (mode == "above_face")
+        {
+            zMm = zMaxMm;
+        }
+        else if (mode == "below_face")
+        {
+            zMm = zMinMm;
+        }
+        var note = (pCfg["note"] is string) ? pCfg["note"] : "Print pause";
+        var offsetMm = 0.0;
+        if (pCfg["offset_mm"] is number)
+        {
+            offsetMm = pCfg["offset_mm"];
+        }
+        var customGcode = (pCfg["custom_gcode"] is string) ? pCfg["custom_gcode"] : "";
+
+        pauses = append(pauses, {
+            "owner_id" : ownerId,
+            "z_mm" : zMm,
+            "z_min_mm" : zMinMm,
+            "z_max_mm" : zMaxMm,
+            "note" : note,
+            "mode" : mode,
+            "offset_mm" : offsetMm,
+            "custom_gcode" : customGcode
+        });
+    }
+
+    return {
+        "configs" : configs,
+        "composites" : composites,
+        "pauses" : pauses
+    };
 }"""
 
 
@@ -46,6 +234,49 @@ class ExportedPart:
     name: str
     stl_path: Path
     orca_config: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class StudioFSData:
+    configs: dict[str, dict[str, str]] = field(default_factory=dict)
+    composites: list[dict[str, Any]] = field(default_factory=list)
+    pauses: list[Any] = field(default_factory=list)
+
+
+@dataclass
+class StudioExportBundle:
+    microversion_id: str
+    parts: list[ExportedPart]
+    pauses: list[Any] = field(default_factory=list)
+    excluded_names: list[str] = field(default_factory=list)
+    api_calls: int = 0
+    used_bulk_stl: bool = False
+
+    def __iter__(self):
+        return iter(
+            (
+                self.microversion_id,
+                self.parts,
+                self.pauses,
+                self.excluded_names,
+                self.api_calls,
+            )
+        )
+
+
+def _resolve_threemf_symbol(name: str) -> Any:
+    sym = globals().get(name)
+    if sym is not None:
+        return sym
+    import threemf_compiler
+
+    return getattr(threemf_compiler, name)
+
+
+def _is_excluded_value(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("1", "true", "yes")
 
 
 class _StdlibResponse:
@@ -62,9 +293,18 @@ class _StdlibResponse:
         return self.content.decode("utf-8", errors="replace")
 
     def json(self) -> Any:
-        import json as _json
+        return json.loads(self.text)
 
-        return _json.loads(self.text)
+
+def _maybe_decompress_gzip(content: bytes, headers: dict[str, str]) -> bytes:
+    enc = ""
+    for k, v in headers.items():
+        if k.lower() == "content-encoding":
+            enc = str(v).lower()
+            break
+    if "gzip" in enc and content[:2] == b"\x1f\x8b":
+        return gzip.decompress(content)
+    return content
 
 
 def _stdlib_http_request(
@@ -76,7 +316,6 @@ def _stdlib_http_request(
     headers: dict[str, str] | None = None,
     timeout_sec: float = 60.0,
 ) -> _StdlibResponse:
-    import json as _json
     import urllib.error
     from urllib.parse import urlencode
     import urllib.request
@@ -93,30 +332,56 @@ def _stdlib_http_request(
     req_headers = dict(headers or {})
     data: bytes | None = None
     if json_body is not None:
-        data = _json.dumps(json_body).encode("utf-8")
+        data = json.dumps(json_body).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
 
     req = urllib.request.Request(full_url, data=data, headers=req_headers, method=method)
     opener = urllib.request.build_opener(_NoRedirect())
     try:
         with opener.open(req, timeout=timeout_sec) as resp:
+            raw_headers = dict(resp.headers.items())
+            raw_body = _maybe_decompress_gzip(resp.read(), raw_headers)
             return _StdlibResponse(
                 status_code=getattr(resp, "status", resp.getcode()),
-                headers=dict(resp.headers.items()),
+                headers=raw_headers,
                 url=full_url,
-                content=resp.read(),
+                content=raw_body,
             )
     except urllib.error.HTTPError as err:
         try:
-            body = err.read()
+            raw_headers = dict(err.headers.items()) if err.headers else {}
+            body = _maybe_decompress_gzip(err.read(), raw_headers)
         except Exception:
+            raw_headers = dict(err.headers.items()) if err.headers else {}
             body = b""
         return _StdlibResponse(
             status_code=err.code,
-            headers=dict(err.headers.items()) if err.headers else {},
+            headers=raw_headers,
             url=full_url,
             content=body,
         )
+
+
+def _parse_retry_after(header_val: str | None, max_wait: float = 15.0) -> float | None:
+    if not header_val:
+        return None
+    val = header_val.strip()
+    if not val:
+        return None
+    try:
+        secs = float(val)
+        return max(0.0, min(max_wait, secs))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(val)
+        delay = dt.timestamp() - time.time()
+        return max(0.0, min(max_wait, delay))
+    except Exception:
+        return None
+
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 502, 503, 504})
 
 
 class OnshapeClient:
@@ -126,11 +391,19 @@ class OnshapeClient:
         secret_key: str | None = None,
         base_url: str = "https://cad.onshape.com",
         timeout_sec: float = 60.0,
+        max_retries: int = 3,
+        retry_base_delay: float = 0.5,
     ) -> None:
-        self.access_key = (access_key if access_key is not None else os.getenv("ONSHAPE_ACCESS_KEY", "")).strip()
-        self.secret_key = (secret_key if secret_key is not None else os.getenv("ONSHAPE_SECRET_KEY", "")).strip()
+        self.access_key = (
+            access_key if access_key is not None else os.getenv("ONSHAPE_ACCESS_KEY", "")
+        ).strip()
+        self.secret_key = (
+            secret_key if secret_key is not None else os.getenv("ONSHAPE_SECRET_KEY", "")
+        ).strip()
         self.base_url = base_url.rstrip("/")
         self.timeout_sec = timeout_sec
+        self.max_retries = max(0, int(max_retries))
+        self._retry_base_delay = max(0.0, float(retry_base_delay))
 
         if (
             not self.access_key
@@ -151,18 +424,69 @@ class OnshapeClient:
             "Authorization": self._auth_header,
             "Accept": "application/json",
         }
+        self._http_client: Any = None
+        self._http_client_checked = False
+        self._client_lock = threading.Lock()
+        self._counter_lock = threading.Lock()
+        self.api_call_count: int = 0
 
-    def _client(self) -> Any:
+    def __enter__(self) -> "OnshapeClient":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close the persistent HTTP connection pool if active."""
+        with self._client_lock:
+            if self._http_client is not None:
+                try:
+                    self._http_client.close()
+                except Exception:
+                    pass
+                self._http_client = None
+            self._http_client_checked = False
+
+    def _get_pooled_client(self) -> Any:
+        if self._http_client_checked:
+            return self._http_client
+        with self._client_lock:
+            if self._http_client_checked:
+                return self._http_client
+            self._http_client_checked = True
+            try:
+                import httpx
+            except ImportError:
+                self._http_client = None
+                return None
+
+            self._http_client = httpx.Client(
+                base_url=self.base_url,
+                timeout=self.timeout_sec,
+                follow_redirects=False,
+                http2=False,
+                limits=httpx.Limits(max_connections=12, max_keepalive_connections=8),
+            )
+            return self._http_client
+
+    def _increment_api_calls(self, delta: int = 1) -> int:
+        with self._counter_lock:
+            self.api_call_count += delta
+            return self.api_call_count
+
+    def _is_transient_error(self, exc: Exception) -> bool:
+        import urllib.error
+
+        if isinstance(exc, (TimeoutError, ConnectionError, urllib.error.URLError, OSError)):
+            return True
         try:
             import httpx
-        except ImportError:
-            return None
 
-        return httpx.Client(
-            base_url=self.base_url,
-            timeout=self.timeout_sec,
-            follow_redirects=False,
-        )
+            if isinstance(exc, (httpx.TransportError, httpx.TimeoutException)):
+                return True
+        except ImportError:
+            pass
+        return False
 
     def _send_once(
         self,
@@ -191,6 +515,51 @@ class OnshapeClient:
             timeout_sec=self.timeout_sec,
         )
 
+    def _send_with_retries(
+        self,
+        client: Any,
+        method: str,
+        url: str,
+        *,
+        params: dict[str, Any] | None,
+        json_body: Any,
+        headers: dict[str, str],
+    ) -> Any:
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            try:
+                resp = self._send_once(
+                    client,
+                    method,
+                    url,
+                    params=params,
+                    json_body=json_body,
+                    headers=headers,
+                )
+            except Exception as exc:
+                if attempt < self.max_retries and self._is_transient_error(exc):
+                    last_exc = exc
+                    delay = self._retry_base_delay * (2**attempt)
+                    if delay > 0:
+                        time.sleep(delay)
+                    continue
+                raise
+
+            if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                retry_hdr = resp.headers.get("retry-after") or resp.headers.get("Retry-After")
+                delay = _parse_retry_after(retry_hdr)
+                if delay is None:
+                    delay = self._retry_base_delay * (2**attempt)
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+
+            return resp
+
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(f"Request failed after retries for {url}")
+
     def _request(
         self,
         method: str,
@@ -200,9 +569,8 @@ class OnshapeClient:
         json: Any = None,
         headers: dict[str, str] | None = None,
     ) -> Any:
-        """Send an Onshape API request, preserving Basic Auth across *.onshape.com 307 redirects."""
-        from contextlib import nullcontext
-        from urllib.parse import urljoin, urlparse
+        """Send an Onshape API request with pooling, retries, and safe *.onshape.com redirects."""
+        self._increment_api_calls(1)
 
         req_headers = dict(self._headers)
         if headers:
@@ -211,53 +579,58 @@ class OnshapeClient:
         url = path if path.startswith("http") else f"{self.base_url}{path}"
         req_params = params
         req_json = json
+        base_host = (urlparse(self.base_url).hostname or "").lower()
 
-        http_client = self._client()
-        ctx = http_client if http_client is not None else nullcontext(None)
-        with ctx as client:
-            for _ in range(6):
-                resp = self._send_once(
-                    client,
-                    method,
-                    url,
-                    params=req_params,
-                    json_body=req_json,
-                    headers=req_headers,
+        client = self._get_pooled_client()
+        for _ in range(6):
+            resp = self._send_with_retries(
+                client,
+                method,
+                url,
+                params=req_params,
+                json_body=req_json,
+                headers=req_headers,
+            )
+            location = resp.headers.get("location") or resp.headers.get("Location")
+            if resp.status_code in (301, 302, 303, 307, 308) and location:
+                next_url = urljoin(str(resp.url), location)
+                host = (urlparse(next_url).hostname or "").lower()
+                is_onshape_host = (
+                    host == "onshape.com"
+                    or host.endswith(".onshape.com")
+                    or (bool(base_host) and host == base_host)
                 )
-                location = resp.headers.get("location") or resp.headers.get("Location")
-                if resp.status_code in (301, 302, 303, 307, 308) and location:
-                    next_url = urljoin(str(resp.url), location)
-                    host = (urlparse(next_url).hostname or "").lower()
-                    if not (host == "onshape.com" or host.endswith(".onshape.com")):
-                        req_headers.pop("Authorization", None)
-                    url = next_url
-                    req_params = None
-                    if resp.status_code == 303:
-                        method = "GET"
-                        req_json = None
-                    continue
+                if not is_onshape_host:
+                    req_headers.pop("Authorization", None)
+                url = next_url
+                req_params = None
+                if resp.status_code == 303:
+                    method = "GET"
+                    req_json = None
+                continue
 
-                if resp.status_code == 401:
-                    preview = self.access_key[:4] + "..." if len(self.access_key) >= 4 else "(short)"
-                    raise RuntimeError(
-                        f"Onshape returned 401 Unauthorized for {resp.url} "
-                        f"(access key starts with '{preview}', len={len(self.access_key)}). "
-                        "Check: (1) ONSHAPE_ACCESS_KEY & ONSHAPE_SECRET_KEY are not swapped or mistyped, "
-                        "(2) the key has 'Application can read your documents' permission in https://dev-portal.onshape.com/keys, "
-                        "and (3) base_url matches your Onshape domain."
-                    )
+            if resp.status_code == 401:
+                preview = self.access_key[:4] + "..." if len(self.access_key) >= 4 else "(short)"
+                raise RuntimeError(
+                    f"Onshape returned 401 Unauthorized for {resp.url} "
+                    f"(access key starts with '{preview}', len={len(self.access_key)}). "
+                    "Check: (1) ONSHAPE_ACCESS_KEY & ONSHAPE_SECRET_KEY are not swapped or mistyped, "
+                    "(2) the key has 'Application can read your documents' permission in https://dev-portal.onshape.com/keys, "
+                    "and (3) base_url matches your Onshape domain."
+                )
 
-                if resp.status_code >= 400:
-                    body_snippet = resp.text.strip()[:800]
-                    raise RuntimeError(
-                        f"Onshape API error {resp.status_code} for {resp.url}: {body_snippet}"
-                    )
-                return resp
+            if resp.status_code >= 400:
+                body_snippet = resp.text.strip()[:800]
+                raise RuntimeError(
+                    f"Onshape API error {resp.status_code} for {resp.url}: {body_snippet}"
+                )
+            return resp
 
         raise RuntimeError(f"Too many redirects calling Onshape endpoint {path}")
 
     def lock_microversion(self, did: str, wvm: str, wvmid: str) -> str:
         """Resolve a workspace or version into an immutable microversionId."""
+        did, wvm, wvmid, _ = validate_onshape_target(did, wvm, wvmid)
         if wvm == "m":
             return wvmid
         if wvm == "w":
@@ -270,15 +643,17 @@ class OnshapeClient:
             raise RuntimeError(
                 f"Could not resolve microversionId from Onshape response: {data}"
             )
-        return str(mid)
+        return validate_onshape_id(str(mid), "microversionId")
 
-    def fetch_solid_parts(
+    def fetch_studio_parts(
         self,
         did: str,
         mid: str,
         eid: str,
         configuration: str = "",
     ) -> list[dict[str, Any]]:
+        """Fetch raw Part Studio parts metadata (solids, composites, etc.)."""
+        did, _, mid, eid = validate_onshape_target(did, "m", mid, eid)
         params: dict[str, str] = {"includePropertyDefaults": "false"}
         if configuration:
             params["configuration"] = configuration
@@ -288,21 +663,33 @@ class OnshapeClient:
             params=params,
         )
         parts = resp.json()
+        return parts if isinstance(parts, list) else []
+
+    def fetch_solid_parts(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        configuration: str = "",
+    ) -> list[dict[str, Any]]:
+        parts = self.fetch_studio_parts(did, mid, eid, configuration=configuration)
         return [
             p
             for p in parts
             if p.get("bodyType") == "solid" and not p.get("isHidden")
         ]
 
-    def evaluate_orca_attributes(
+    def evaluate_studio_data(
         self,
         did: str,
         mid: str,
         eid: str,
         configuration: str = "",
         debug_dump_path: Path | None = None,
-    ) -> dict[str, dict[str, str]]:
-        """Run inline FeatureScript readback returning {transientId: orca_config}."""
+        parse_extra: bool = False,
+    ) -> StudioFSData:
+        """Run inline FeatureScript readback returning configs, composites, and face pauses."""
+        did, _, mid, eid = validate_onshape_target(did, "m", mid, eid)
         params: dict[str, str] = {}
         if configuration:
             params["configuration"] = configuration
@@ -315,8 +702,6 @@ class OnshapeClient:
         )
         body = resp.json()
         if debug_dump_path is not None:
-            import json
-
             debug_dump_path.parent.mkdir(parents=True, exist_ok=True)
             debug_dump_path.write_text(json.dumps(body, indent=2), encoding="utf-8")
         notices = body.get("notices") or []
@@ -327,7 +712,26 @@ class OnshapeClient:
         ]
         if errors:
             raise RuntimeError(f"FeatureScript evaluation error: {'; '.join(errors)}")
-        return decode_fs_map(body.get("result"))
+        return decode_fs_studio_data(body.get("result"), parse_extra=parse_extra)
+
+    def evaluate_orca_attributes(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        configuration: str = "",
+        debug_dump_path: Path | None = None,
+    ) -> dict[str, dict[str, str]]:
+        """Backward-compatible wrapper returning {transientId: orca_config}."""
+        data = self.evaluate_studio_data(
+            did,
+            mid,
+            eid,
+            configuration=configuration,
+            debug_dump_path=debug_dump_path,
+            parse_extra=True,
+        )
+        return data.configs
 
     def export_part_stl(
         self,
@@ -341,7 +745,8 @@ class OnshapeClient:
         chord_tolerance: float = 0.02,
     ) -> Path:
         """Export one part as binary millimeter STL preserving Part Studio coordinates."""
-        encoded_pid = quote(part_id, safe="")
+        did, _, mid, eid = validate_onshape_target(did, "m", mid, eid)
+        encoded_pid = quote(str(part_id), safe="")
         params: dict[str, Any] = {
             "mode": "binary",
             "units": "millimeter",
@@ -356,11 +761,407 @@ class OnshapeClient:
             "GET",
             f"/api/v6/parts/d/{did}/m/{mid}/e/{eid}/partid/{encoded_pid}/stl",
             params=params,
-            headers={"Accept": "application/octet-stream"},
+            headers={
+                "Accept": "application/octet-stream",
+                "Accept-Encoding": "gzip",
+            },
         )
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         dest_path.write_bytes(resp.content)
         return dest_path
+
+    def export_studio_bulk_stl(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        part_ids: list[str],
+        *,
+        configuration: str = "",
+        angle_tolerance: float = 0.08,
+        chord_tolerance: float = 0.02,
+    ) -> bytes:
+        """Export multiple Part Studio parts in a single grouped ASCII STL API call."""
+        did, _, mid, eid = validate_onshape_target(did, "m", mid, eid)
+        params: dict[str, Any] = {
+            "partIds": ",".join(part_ids),
+            "mode": "text",
+            "grouping": "true",
+            "units": "millimeter",
+            "angleTolerance": angle_tolerance,
+            "chordTolerance": chord_tolerance,
+        }
+        if configuration:
+            params["configuration"] = configuration
+
+        resp = self._request(
+            "GET",
+            f"/api/v6/partstudios/d/{did}/m/{mid}/e/{eid}/stl",
+            params=params,
+            headers={
+                "Accept": "application/octet-stream, text/plain, */*",
+                "Accept-Encoding": "gzip",
+            },
+        )
+        return resp.content
+
+    def _try_bulk_stl_export(
+        self,
+        did: str,
+        mid: str,
+        eid: str,
+        active_specs: list[dict[str, Any]],
+        stl_dir: Path,
+        *,
+        configuration: str,
+        angle_tolerance: float,
+        chord_tolerance: float,
+    ) -> list[ExportedPart] | None:
+        """Attempt 1-call bulk ASCII STL export and split into per-part binary STLs.
+
+        Returns None to trigger transparent concurrent per-part binary fallback if
+        part names collide, block counts mismatch, or Onshape returns binary/malformed STL.
+        """
+        names = [spec["name"].strip() for spec in active_specs]
+        if any(not n for n in names) or len(set(names)) != len(names):
+            return None
+        if any(spec.get("fallback_part_id") for spec in active_specs):
+            # Closed composite constituent fallback needs per-part resilience
+            return None
+
+        try:
+            raw_bytes = self.export_studio_bulk_stl(
+                did,
+                mid,
+                eid,
+                [spec["part_id"] for spec in active_specs],
+                configuration=configuration,
+                angle_tolerance=angle_tolerance,
+                chord_tolerance=chord_tolerance,
+            )
+        except Exception:
+            return None
+
+        if not raw_bytes or not raw_bytes.lstrip()[:5].lower().startswith(b"solid"):
+            return None
+
+        parse_multi = _resolve_threemf_symbol("parse_multi_solid_ascii_stl")
+        write_bin = _resolve_threemf_symbol("write_binary_stl")
+        try:
+            text = raw_bytes.decode("utf-8", errors="strict")
+            solids = parse_multi(text)
+        except Exception:
+            return None
+
+        if len(solids) != len(active_specs):
+            return None
+        if any(not verts or not faces for _, verts, faces in solids):
+            return None
+
+        # Match blocks cleanly by exact solid name when all solid names match expected names,
+        # or by order when solid headers are omitted/unnamed.
+        solid_names = [s_name.strip() for s_name, _, _ in solids]
+        spec_by_name = {spec["name"].strip(): spec for spec in active_specs}
+        matched_pairs: list[tuple[dict[str, Any], list[Any], list[Any]]] = []
+
+        if all(sn in spec_by_name for sn in solid_names) and len(set(solid_names)) == len(active_specs):
+            by_name_mesh = {s_name.strip(): (verts, faces) for s_name, verts, faces in solids}
+            for spec in active_specs:
+                verts, faces = by_name_mesh[spec["name"].strip()]
+                matched_pairs.append((spec, verts, faces))
+        elif all(not sn for sn in solid_names):
+            for spec, (_, verts, faces) in zip(active_specs, solids):
+                matched_pairs.append((spec, verts, faces))
+        else:
+            # Ambiguous or reordered solid labels — fall back safely to per-part binary STLs
+            return None
+
+        stl_dir.mkdir(parents=True, exist_ok=True)
+        exported: list[ExportedPart] = []
+        for idx, (spec, verts, faces) in enumerate(matched_pairs, start=1):
+            safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
+            stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
+            write_bin(stl_path, verts, faces)
+            exported.append(
+                ExportedPart(
+                    part_id=spec["part_id"],
+                    name=spec["name"],
+                    stl_path=stl_path,
+                    orca_config=spec["orca_config"],
+                )
+            )
+        return exported
+
+    def export_studio_data(
+        self,
+        did: str,
+        wvm: str,
+        wvmid: str,
+        eid: str,
+        out_dir: Path,
+        configuration: str = "",
+        angle_tolerance: float = 0.08,
+        chord_tolerance: float = 0.02,
+    ) -> StudioExportBundle:
+        """Lock microversion, fetch parts + FS studio data concurrently, resolve composites, and export STLs."""
+        did, wvm, wvmid, eid = validate_onshape_target(did, wvm, wvmid, eid)
+        calls_start = self.api_call_count
+
+        mid = self.lock_microversion(did, wvm, wvmid)
+
+        # Fetch /parts and /featurescript concurrently (1 round-trip!)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut_parts = pool.submit(self.fetch_studio_parts, did, mid, eid, configuration)
+            fut_fs = pool.submit(
+                self.evaluate_studio_data,
+                did,
+                mid,
+                eid,
+                configuration,
+                out_dir / "featurescript_eval_raw.json",
+                False,
+            )
+            all_parts = fut_parts.result()
+            studio_fs = fut_fs.result()
+
+        parts_by_id = {str(p["partId"]): p for p in all_parts if p.get("partId")}
+        visible_solids = [
+            p for p in all_parts if p.get("bodyType") == "solid" and not p.get("isHidden")
+        ]
+        visible_composites = [
+            p for p in all_parts if p.get("bodyType") == "composite" and not p.get("isHidden")
+        ]
+        visible_solid_ids = {str(p["partId"]) for p in visible_solids}
+
+        # Map composites -> constituents
+        comp_by_id: dict[str, dict[str, Any]] = {}
+        comp_for_constituent: dict[str, dict[str, Any]] = {}
+        for comp in studio_fs.composites:
+            cid = str(comp.get("composite_id") or "")
+            if not cid:
+                continue
+            resolved_name = (
+                str(comp.get("name") or "").strip()
+                or str(parts_by_id.get(cid, {}).get("name") or "").strip()
+                or f"Composite_{cid[:6]}"
+            )
+            comp_entry = {
+                "composite_id": cid,
+                "name": resolved_name,
+                "constituent_ids": [str(t) for t in (comp.get("constituent_ids") or []) if str(t)],
+                "orca_config": dict(comp.get("orca_config") or {}),
+            }
+            comp_by_id[cid] = comp_entry
+            for tid in comp_entry["constituent_ids"]:
+                comp_for_constituent[tid] = comp_entry
+
+        def _build_merged_raw_cfg(pid: str, comp_entry: dict[str, Any] | None) -> dict[str, str]:
+            body_cfg = dict(studio_fs.configs.get(pid) or {})
+            if comp_entry is not None:
+                merged: dict[str, str] = dict(comp_entry["orca_config"])
+                merged.update(body_cfg)
+                if not merged.get("orca_assembly") and not merged.get("assembly"):
+                    merged["orca_assembly"] = comp_entry["name"]
+            else:
+                merged = body_cfg
+            if "subtype" not in merged:
+                merged["subtype"] = "normal_part"
+            return merged
+
+        # Assemble candidate part specs (visible solids + closed composites)
+        candidate_specs: list[dict[str, Any]] = []
+        for idx, meta in enumerate(visible_solids, start=1):
+            pid = str(meta["partId"])
+            name = str(meta.get("name") or f"Part_{idx}")
+            comp_entry = comp_for_constituent.get(pid)
+            candidate_specs.append(
+                {
+                    "part_id": pid,
+                    "name": name,
+                    "raw_config": _build_merged_raw_cfg(pid, comp_entry),
+                }
+            )
+
+        for comp_meta in visible_composites:
+            cid = str(comp_meta["partId"])
+            comp_name = str(comp_meta.get("name") or f"Composite_{cid[:6]}")
+            comp_entry = comp_by_id.get(
+                cid,
+                {
+                    "composite_id": cid,
+                    "name": comp_name,
+                    "constituent_ids": [],
+                    "orca_config": dict(studio_fs.configs.get(cid) or {}),
+                },
+            )
+            if not comp_entry["name"]:
+                comp_entry["name"] = comp_name
+
+            missing_constituents = [
+                tid for tid in comp_entry["constituent_ids"] if tid not in visible_solid_ids
+            ]
+            # Check if constituents exist and carry distinct/per-body configs
+            has_distinct_constituent_cfgs = False
+            if missing_constituents:
+                const_cfgs = [studio_fs.configs.get(tid) or {} for tid in missing_constituents]
+                if any(bool(c) for c in const_cfgs):
+                    # Distinct if more than one unique config or any individual body has its own tag
+                    serialized = {json.dumps(c, sort_keys=True) for c in const_cfgs}
+                    has_distinct_constituent_cfgs = len(serialized) > 1 or len(missing_constituents) == 1 or any(
+                        bool(c) for c in const_cfgs
+                    )
+
+            if missing_constituents and has_distinct_constituent_cfgs:
+                for c_idx, tid in enumerate(missing_constituents, start=1):
+                    c_name = str(
+                        parts_by_id.get(tid, {}).get("name") or f"{comp_entry['name']}_{c_idx}"
+                    )
+                    candidate_specs.append(
+                        {
+                            "part_id": tid,
+                            "name": c_name,
+                            "raw_config": _build_merged_raw_cfg(tid, comp_entry),
+                            "fallback_part_id": cid,
+                        }
+                    )
+            elif not any(tid in visible_solid_ids for tid in comp_entry["constituent_ids"]):
+                # Closed composite without distinct per-constituent configs: export composite directly
+                comp_raw_cfg = dict(comp_entry["orca_config"])
+                if not comp_raw_cfg.get("orca_assembly") and not comp_raw_cfg.get("assembly"):
+                    comp_raw_cfg["orca_assembly"] = comp_entry["name"]
+                if "subtype" not in comp_raw_cfg:
+                    comp_raw_cfg["subtype"] = "normal_part"
+                candidate_specs.append(
+                    {
+                        "part_id": cid,
+                        "name": comp_entry["name"],
+                        "raw_config": comp_raw_cfg,
+                    }
+                )
+
+        # Filter excluded parts & parse extra_overrides ONLY for visible non-excluded parts!
+        parse_extra = _resolve_threemf_symbol("parse_extra_overrides")
+        active_specs: list[dict[str, Any]] = []
+        excluded_names: list[str] = []
+
+        for spec in candidate_specs:
+            raw_cfg = dict(spec["raw_config"])
+            if _is_excluded_value(raw_cfg.get("exclude")):
+                excluded_names.append(spec["name"])
+                continue
+            extra_raw = raw_cfg.pop("extra_overrides", "")
+            if isinstance(extra_raw, str) and extra_raw.strip():
+                raw_cfg.update(parse_extra(extra_raw))
+            if _is_excluded_value(raw_cfg.get("exclude")):
+                excluded_names.append(spec["name"])
+                continue
+            spec["orca_config"] = raw_cfg
+            active_specs.append(spec)
+
+        stl_dir = out_dir / "stls"
+        exported: list[ExportedPart] = []
+        used_bulk_stl = False
+
+        if len(active_specs) >= 2:
+            bulk_res = self._try_bulk_stl_export(
+                did,
+                mid,
+                eid,
+                active_specs,
+                stl_dir,
+                configuration=configuration,
+                angle_tolerance=angle_tolerance,
+                chord_tolerance=chord_tolerance,
+            )
+            if bulk_res is not None:
+                exported = bulk_res
+                used_bulk_stl = True
+
+        if not used_bulk_stl and active_specs:
+            # Concurrent per-part binary STL downloads
+            def _download_one(idx: int, spec: dict[str, Any]) -> ExportedPart:
+                safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in spec["name"])
+                stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
+                try:
+                    self.export_part_stl(
+                        did,
+                        mid,
+                        eid,
+                        spec["part_id"],
+                        stl_path,
+                        configuration=configuration,
+                        angle_tolerance=angle_tolerance,
+                        chord_tolerance=chord_tolerance,
+                    )
+                except Exception:
+                    fb_pid = spec.get("fallback_part_id")
+                    if not fb_pid:
+                        raise
+                    self.export_part_stl(
+                        did,
+                        mid,
+                        eid,
+                        fb_pid,
+                        stl_path,
+                        configuration=configuration,
+                        angle_tolerance=angle_tolerance,
+                        chord_tolerance=chord_tolerance,
+                    )
+                return ExportedPart(
+                    part_id=spec["part_id"],
+                    name=spec["name"],
+                    stl_path=stl_path,
+                    orca_config=spec["orca_config"],
+                )
+
+            max_workers = min(6, len(active_specs))
+            if max_workers <= 1:
+                exported = [_download_one(1, active_specs[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [
+                        pool.submit(_download_one, idx, spec)
+                        for idx, spec in enumerate(active_specs, start=1)
+                    ]
+                    exported = [fut.result() for fut in futures]
+
+        # Filter pauses to active (non-hidden, non-excluded) owner_ids (or unowned global pauses)
+        active_part_ids = {p.part_id for p in exported}
+        # Also map closed composite fallback -> if composite itself was exported, map constituent pauses to it
+        constituent_to_exported_comp: dict[str, str] = {}
+        for comp_entry in comp_by_id.values():
+            cid = comp_entry["composite_id"]
+            if cid in active_part_ids:
+                for tid in comp_entry["constituent_ids"]:
+                    constituent_to_exported_comp[tid] = cid
+
+        pause_cls = _resolve_threemf_symbol("PrintPauseInput")
+        active_pauses: list[Any] = []
+        for pause in studio_fs.pauses:
+            owner_id = str(getattr(pause, "owner_id", "") or "")
+            if owner_id in active_part_ids or not owner_id:
+                active_pauses.append(pause)
+            elif owner_id in constituent_to_exported_comp:
+                active_pauses.append(
+                    pause_cls(
+                        owner_id=constituent_to_exported_comp[owner_id],
+                        z_mm=float(pause.z_mm),
+                        note=str(pause.note),
+                        mode=str(pause.mode),
+                        offset_mm=float(pause.offset_mm),
+                        custom_gcode=str(pause.custom_gcode),
+                    )
+                )
+
+        api_calls_used = self.api_call_count - calls_start
+        return StudioExportBundle(
+            microversion_id=mid,
+            parts=exported,
+            pauses=active_pauses,
+            excluded_names=excluded_names,
+            api_calls=api_calls_used,
+            used_bulk_stl=used_bulk_stl,
+        )
 
     def export_studio_bundle(
         self,
@@ -373,42 +1174,18 @@ class OnshapeClient:
         angle_tolerance: float = 0.08,
         chord_tolerance: float = 0.02,
     ) -> tuple[str, list[ExportedPart]]:
-        mid = self.lock_microversion(did, wvm, wvmid)
-        parts_meta = self.fetch_solid_parts(did, mid, eid, configuration=configuration)
-        attrs_by_tid = self.evaluate_orca_attributes(
-            did,
-            mid,
-            eid,
+        """Backward-compatible wrapper returning (microversion_id, exported_parts)."""
+        bundle = self.export_studio_data(
+            did=did,
+            wvm=wvm,
+            wvmid=wvmid,
+            eid=eid,
+            out_dir=out_dir,
             configuration=configuration,
-            debug_dump_path=out_dir / "featurescript_eval_raw.json",
+            angle_tolerance=angle_tolerance,
+            chord_tolerance=chord_tolerance,
         )
-
-        stl_dir = out_dir / "stls"
-        exported: list[ExportedPart] = []
-        for idx, meta in enumerate(parts_meta, start=1):
-            pid = str(meta["partId"])
-            name = str(meta.get("name") or f"Part_{idx}")
-            safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in name)
-            stl_path = stl_dir / f"{idx:02d}_{safe_name}.stl"
-            self.export_part_stl(
-                did,
-                mid,
-                eid,
-                pid,
-                stl_path,
-                configuration=configuration,
-                angle_tolerance=angle_tolerance,
-                chord_tolerance=chord_tolerance,
-            )
-            exported.append(
-                ExportedPart(
-                    part_id=pid,
-                    name=name,
-                    stl_path=stl_path,
-                    orca_config=attrs_by_tid.get(pid, {"subtype": "normal_part"}),
-                )
-            )
-        return mid, exported
+        return bundle.microversion_id, bundle.parts
 
 
 def decode_fs_value(node: Any) -> Any:
@@ -447,28 +1224,113 @@ def decode_fs_value(node: Any) -> Any:
     return node
 
 
-def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
-    """Decode evaluateFeatureScript result into {transientId: {orca_key: value}}."""
-    _parse_extra = globals().get("parse_extra_overrides")
-    if _parse_extra is None:
-        from threemf_compiler import parse_extra_overrides as _parse_extra
+_FS_TEXT_KEYS = frozenset(
+    {"name", "assembly", "orca_assembly", "orca_parent_id", "orca_support_role", "subtype"}
+)
 
+
+def _flatten_fs_config(cfg: dict[str, Any], *, parse_extra: bool) -> dict[str, str]:
+    flat: dict[str, str] = {}
+    for k, v in cfg.items():
+        ks = str(k)
+        if isinstance(v, bool):
+            flat[ks] = "1" if v else "0"
+        elif isinstance(v, float) and v.is_integer():
+            flat[ks] = str(int(v))
+        else:
+            s = str(v)
+            if ks not in _FS_TEXT_KEYS:
+                low = s.strip().lower()
+                if low == "true":
+                    s = "1"
+                elif low == "false":
+                    s = "0"
+            flat[ks] = s
+    if parse_extra:
+        extra_raw = flat.pop("extra_overrides", "")
+        if extra_raw.strip():
+            parse_extra_fn = _resolve_threemf_symbol("parse_extra_overrides")
+            flat.update(parse_extra_fn(extra_raw))
+    return flat
+
+
+def decode_fs_studio_data(node: Any, *, parse_extra: bool = False) -> StudioFSData:
+    """Decode upgraded EVAL_ORCA_CONFIG_FS result (or legacy {tid: cfg} map) into StudioFSData."""
     raw = decode_fs_value(node)
     if not isinstance(raw, dict):
-        return {}
-    cleaned: dict[str, dict[str, str]] = {}
-    for tid, cfg in raw.items():
+        return StudioFSData()
+
+    is_structured = (
+        isinstance(raw.get("configs"), dict)
+        and ("composites" in raw or "pauses" in raw)
+    )
+    if not is_structured:
+        # Legacy {tid: cfg} map
+        configs: dict[str, dict[str, str]] = {}
+        for tid, cfg in raw.items():
+            if isinstance(cfg, dict):
+                configs[str(tid)] = _flatten_fs_config(cfg, parse_extra=parse_extra)
+        return StudioFSData(configs=configs)
+
+    configs_out: dict[str, dict[str, str]] = {}
+    for tid, cfg in (raw.get("configs") or {}).items():
         if isinstance(cfg, dict):
-            flat: dict[str, str] = {}
-            for k, v in cfg.items():
-                if isinstance(v, bool):
-                    flat[str(k)] = "1" if v else "0"
-                elif isinstance(v, float) and v.is_integer():
-                    flat[str(k)] = str(int(v))
-                else:
-                    flat[str(k)] = str(v)
-            extra_raw = flat.pop("extra_overrides", "")
-            if extra_raw.strip():
-                flat.update(_parse_extra(extra_raw))
-            cleaned[str(tid)] = flat
-    return cleaned
+            configs_out[str(tid)] = _flatten_fs_config(cfg, parse_extra=parse_extra)
+
+    composites_out: list[dict[str, Any]] = []
+    for comp in raw.get("composites") or []:
+        if not isinstance(comp, dict):
+            continue
+        cid = str(comp.get("composite_id") or "")
+        if not cid:
+            continue
+        comp_cfg_raw = comp.get("orca_config")
+        comp_cfg = (
+            _flatten_fs_config(comp_cfg_raw, parse_extra=parse_extra)
+            if isinstance(comp_cfg_raw, dict)
+            else {}
+        )
+        constituent_ids = [str(x) for x in (comp.get("constituent_ids") or []) if str(x)]
+        composites_out.append(
+            {
+                "composite_id": cid,
+                "name": str(comp.get("name") or ""),
+                "constituent_ids": constituent_ids,
+                "orca_config": comp_cfg,
+            }
+        )
+
+    pause_cls = _resolve_threemf_symbol("PrintPauseInput")
+    pauses_out: list[Any] = []
+    for p in raw.get("pauses") or []:
+        if not isinstance(p, dict):
+            continue
+        try:
+            z_mm = float(p.get("z_mm", 0.0))
+        except (TypeError, ValueError):
+            continue
+        try:
+            offset_mm = float(p.get("offset_mm", 0.0))
+        except (TypeError, ValueError):
+            offset_mm = 0.0
+        pauses_out.append(
+            pause_cls(
+                owner_id=str(p.get("owner_id") or ""),
+                z_mm=z_mm,
+                note=str(p.get("note") or "Print pause"),
+                mode=str(p.get("mode") or "at_face"),
+                offset_mm=offset_mm,
+                custom_gcode=str(p.get("custom_gcode") or ""),
+            )
+        )
+
+    return StudioFSData(
+        configs=configs_out,
+        composites=composites_out,
+        pauses=pauses_out,
+    )
+
+
+def decode_fs_map(node: Any) -> dict[str, dict[str, str]]:
+    """Decode evaluateFeatureScript result (legacy or structured) into {transientId: {orca_key: value}}."""
+    return decode_fs_studio_data(node, parse_extra=True).configs

@@ -1115,8 +1115,9 @@ class TestOrcaBridgeMVP(unittest.TestCase):
         ]
         self.assertEqual(len(bookmarklet_lines), 1)
         bm = bookmarklet_lines[0]
-        self.assertIn("http://127.0.0.1:8765/export?", bm)
-        self.assertIn("[wvm]", bm)
+        self.assertIn("http://127.0.0.1:8765", bm)
+        self.assertIn("/export?", bm)
+        self.assertIn("([wvm])", bm)
 
         # 2. app.py parses cleanly, defaults SendToOrcaRequest.open_gui to False, and exposes expected routes
         app_src = (bridge_dir / "app.py").read_text(encoding="utf-8")
@@ -1136,7 +1137,7 @@ class TestOrcaBridgeMVP(unittest.TestCase):
 
         route_paths: set[str] = set()
         for node in tree.body:
-            if isinstance(node, ast.FunctionDef):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 for dec in node.decorator_list:
                     if isinstance(dec, ast.Call) and dec.args and isinstance(dec.args[0], ast.Constant):
                         route_paths.add(str(dec.args[0].value))
@@ -1150,6 +1151,7 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             "/api/reload/{job_id}",
             "/api/open-orca/{job_id}",
             "/api/job/{job_id}/3mf",
+            "/api/job/{job_id}/gcode",
         ):
             self.assertIn(expected, route_paths)
 
@@ -1167,6 +1169,904 @@ class TestOrcaBridgeMVP(unittest.TestCase):
             "/api/job/",
         ):
             self.assertIn(token, slice_html)
+
+
+def _make_ascii_stl_solid(name: str, verts: list[tuple[float, float, float]], faces: list[tuple[int, int, int]]) -> str:
+    lines = [f"solid {name}"]
+    for i0, i1, i2 in faces:
+        a, b, c = verts[i0], verts[i1], verts[i2]
+        lines.append("  facet normal 0 0 1")
+        lines.append("    outer loop")
+        lines.append(f"      vertex {a[0]} {a[1]} {a[2]}")
+        lines.append(f"      vertex {b[0]} {b[1]} {b[2]}")
+        lines.append(f"      vertex {c[0]} {c[1]} {c[2]}")
+        lines.append("    endloop")
+        lines.append("  endfacet")
+    lines.append(f"endsolid {name}")
+    return "\n".join(lines)
+
+
+class TestOrcaBridgeUpgrades(unittest.TestCase):
+    def test_id_validation_rejects_path_traversal_and_bad_wvm(self) -> None:
+        from onshape_client import validate_onshape_id, validate_onshape_target
+        from send_to_orca import parse_onshape_url
+
+        self.assertEqual(validate_onshape_id("abc123_.-Z", "did"), "abc123_.-Z")
+        for bad in ("", "../etc", "a/b", "a\\b", "foo..bar", "has space", "id?x=1"):
+            with self.assertRaises(ValueError):
+                validate_onshape_id(bad, "did")
+        with self.assertRaises(ValueError):
+            validate_onshape_target("doc1", "x", "w1", "e1")
+        with self.assertRaises(ValueError):
+            parse_onshape_url("https://cad.onshape.com/documents/..bad/w/w1/e/e1")
+
+    def test_nan_inf_stl_guard_and_endfacet_reset(self) -> None:
+        import struct
+        from threemf_compiler import _parse_ascii_stl, _parse_binary_stl
+
+        # Binary STL with 1 NaN triangle + 1 valid triangle
+        header = b"NaN Test".ljust(80, b" ")
+        pack = struct.Struct("<12fH").pack
+        bad_tri = pack(0, 0, 1, float("nan"), 0, 0, 1, 0, 0, 0, 1, 0, 0)
+        inf_tri = pack(0, 0, 1, float("inf"), 0, 0, 1, 0, 0, 0, 1, 0, 0)
+        good_tri = pack(0, 0, 1, 0, 0, 0, 10, 0, 0, 0, 10, 0, 0)
+        bin_data = header + struct.pack("<I", 3) + bad_tri + inf_tri + good_tri
+        verts, faces = _parse_binary_stl(bin_data, 3)
+        self.assertEqual(len(verts), 3)
+        self.assertEqual(len(faces), 1)
+
+        # ASCII STL with truncated/NaN facet followed by valid facet
+        ascii_text = "\n".join(
+            [
+                "solid BadAndGood",
+                "  facet normal 0 0 1",
+                "    outer loop",
+                "      vertex nan 0 0",
+                "      vertex 1 0 0",
+                "      vertex 0 1 0",
+                "    endloop",
+                "  endfacet",
+                "  facet normal 0 0 1",
+                "    outer loop",
+                "      vertex 1 1 0",
+                "      vertex 2 1 0",
+                "    endloop",
+                "  endfacet",
+                "  facet normal 0 0 1",
+                "    outer loop",
+                "      vertex 0 0 0",
+                "      vertex 5 0 0",
+                "      vertex 0 5 0",
+                "    endloop",
+                "  endfacet",
+                "endsolid BadAndGood",
+            ]
+        )
+        a_verts, a_faces = _parse_ascii_stl(ascii_text)
+        self.assertEqual(len(a_faces), 1)
+        self.assertEqual(len(a_verts), 5)
+
+    def test_multi_solid_ascii_stl_and_bulk_export_plus_fallback(self) -> None:
+        from onshape_client import OnshapeClient, _StdlibResponse
+        from threemf_compiler import parse_multi_solid_ascii_stl
+
+        v1, f1 = make_box_mesh(0, 0, 0, 20, 20, 10)
+        v2, f2 = make_box_mesh(30, 0, 0, 50, 20, 15)
+        bulk_text = _make_ascii_stl_solid("PartA", v1, f1) + "\n" + _make_ascii_stl_solid("PartB", v2, f2)
+        solids = parse_multi_solid_ascii_stl(bulk_text)
+        self.assertEqual(len(solids), 2)
+        self.assertEqual([s[0] for s in solids], ["PartA", "PartB"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            client = OnshapeClient(access_key="ak_test", secret_key="sk_test", retry_base_delay=0.0)
+
+            def fake_request(method, path, *, params=None, json=None, headers=None):
+                client._increment_api_calls(1)
+                if "/parts/d/" in path and not path.endswith("/stl"):
+                    import json as _json
+
+                    body = _json.dumps(
+                        [
+                            {"partId": "P1", "name": "PartA", "bodyType": "solid", "isHidden": False},
+                            {"partId": "P2", "name": "PartB", "bodyType": "solid", "isHidden": False},
+                            {"partId": "P3", "name": "RefBolt", "bodyType": "solid", "isHidden": False},
+                            {"partId": "P4", "name": "HiddenBroken", "bodyType": "solid", "isHidden": True},
+                        ]
+                    ).encode("utf-8")
+                    return _StdlibResponse(200, {}, path, body)
+                if path.endswith("/featurescript"):
+                    import json as _json
+
+                    # P3 excluded; P4 hidden with broken extra_overrides (must NOT crash!)
+                    body = _json.dumps(
+                        {
+                            "result": {
+                                "configs": {
+                                    "P1": {"subtype": "normal_part", "wall_loops": 4},
+                                    "P2": {"subtype": "normal_part", "extruder": "2"},
+                                    "P3": {"subtype": "normal_part", "exclude": "1"},
+                                    "P4": {"subtype": "normal_part", "extra_overrides": "broken_no_equals"},
+                                },
+                                "composites": [],
+                                "pauses": [],
+                            }
+                        }
+                    ).encode("utf-8")
+                    return _StdlibResponse(200, {}, path, body)
+                if "/partstudios/" in path and path.endswith("/stl"):
+                    # Verify P3 was excluded BEFORE STL download!
+                    assert params is not None
+                    self.assertEqual(params["partIds"], "P1,P2")
+                    self.assertEqual(params["mode"], "text")
+                    return _StdlibResponse(200, {}, path, bulk_text.encode("utf-8"))
+                raise AssertionError(f"Unexpected request: {method} {path}")
+
+            client._request = fake_request  # type: ignore[method-assign]
+            bundle = client.export_studio_data("doc1", "m", "mv1", "elem1", tmp_dir)
+            mid, exported, pauses, excluded, api_calls = bundle
+            self.assertEqual(mid, "mv1")
+            self.assertTrue(bundle.used_bulk_stl)
+            self.assertEqual([p.name for p in exported], ["PartA", "PartB"])
+            self.assertEqual(excluded, ["RefBolt"])
+            self.assertEqual(pauses, [])
+            # 1 (/parts) + 1 (/featurescript) + 1 (bulk /stl) = 3 calls!
+            self.assertEqual(api_calls, 3)
+            for p in exported:
+                self.assertTrue(p.stl_path.exists())
+                lv, lf = read_stl_mesh(p.stl_path)
+                self.assertEqual(len(lf), 12)
+
+            # Now test transparent fallback when part names collide
+            bin_path = tmp_dir / "ref.stl"
+            write_binary_stl(bin_path, v1, f1)
+            bin_bytes = bin_path.read_bytes()
+            per_part_calls: list[str] = []
+
+            def fake_request_dup(method, path, *, params=None, json=None, headers=None):
+                client._increment_api_calls(1)
+                import json as _json
+
+                if "/parts/d/" in path and not path.endswith("/stl"):
+                    return _StdlibResponse(
+                        200,
+                        {},
+                        path,
+                        _json.dumps(
+                            [
+                                {"partId": "P1", "name": "SameName", "bodyType": "solid", "isHidden": False},
+                                {"partId": "P2", "name": "SameName", "bodyType": "solid", "isHidden": False},
+                            ]
+                        ).encode("utf-8"),
+                    )
+                if path.endswith("/featurescript"):
+                    return _StdlibResponse(
+                        200,
+                        {},
+                        path,
+                        _json.dumps({"result": {"configs": {}, "composites": [], "pauses": []}}).encode("utf-8"),
+                    )
+                if "/partid/" in path and path.endswith("/stl"):
+                    per_part_calls.append(path)
+                    return _StdlibResponse(200, {}, path, bin_bytes)
+                raise AssertionError(f"Should not call bulk STL on duplicate names: {path}")
+
+            client._request = fake_request_dup  # type: ignore[method-assign]
+            bundle2 = client.export_studio_data("doc1", "m", "mv2", "elem1", tmp_dir / "dup")
+            self.assertFalse(bundle2.used_bulk_stl)
+            self.assertEqual(len(per_part_calls), 2)
+            self.assertEqual(len(bundle2.parts), 2)
+
+    def test_composite_parts_open_and_closed_become_assemblies(self) -> None:
+        import json as _json
+        from onshape_client import OnshapeClient, _StdlibResponse
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            v1, f1 = make_box_mesh(0, 0, 0, 20, 20, 10)
+            v2, f2 = make_box_mesh(0, 0, 10, 20, 20, 14)
+            v3, f3 = make_box_mesh(50, 0, 0, 70, 20, 10)
+            bin_stl = tmp_dir / "box.stl"
+            write_binary_stl(bin_stl, v1, f1)
+            bin_bytes = bin_stl.read_bytes()
+
+            client = OnshapeClient(access_key="ak_test", secret_key="sk_test", retry_base_delay=0.0)
+
+            def fake_request(method, path, *, params=None, json=None, headers=None):
+                client._increment_api_calls(1)
+                if "/parts/d/" in path and not path.endswith("/stl"):
+                    return _StdlibResponse(
+                        200,
+                        {},
+                        path,
+                        _json.dumps(
+                            [
+                                {"partId": "S1", "name": "Base", "bodyType": "solid", "isHidden": False},
+                                {"partId": "S2", "name": "Inlay", "bodyType": "solid", "isHidden": False},
+                                # Closed composite whose constituents aren't in visible solids
+                                {"partId": "C_CLOSED", "name": "Closed_Logo", "bodyType": "composite", "isHidden": False},
+                            ]
+                        ).encode("utf-8"),
+                    )
+                if path.endswith("/featurescript"):
+                    return _StdlibResponse(
+                        200,
+                        {},
+                        path,
+                        _json.dumps(
+                            {
+                                "result": {
+                                    "configs": {
+                                        "S1": {"subtype": "normal_part", "wall_loops": "4"},
+                                        "S2": {"subtype": "normal_part", "extruder": "2"},
+                                        "CC1": {"subtype": "normal_part", "extruder": "1"},
+                                        "CC2": {"subtype": "normal_part", "extruder": "3"},
+                                    },
+                                    "composites": [
+                                        {
+                                            "composite_id": "C_OPEN",
+                                            "name": "DualColor_Sign",
+                                            "constituent_ids": ["S1", "S2"],
+                                            "orca_config": {"enable_support": "1", "plate": "1"},
+                                        },
+                                        {
+                                            "composite_id": "C_CLOSED",
+                                            "name": "Closed_Logo",
+                                            "constituent_ids": ["CC1", "CC2"],
+                                            "orca_config": {"plate": "2"},
+                                        },
+                                    ],
+                                    "pauses": [],
+                                }
+                            }
+                        ).encode("utf-8"),
+                    )
+                if "/partid/" in path and path.endswith("/stl"):
+                    return _StdlibResponse(200, {}, path, bin_bytes)
+                raise AssertionError(f"Unexpected: {path}")
+
+            client._request = fake_request  # type: ignore[method-assign]
+            bundle = client.export_studio_data("doc1", "m", "mv1", "elem1", tmp_dir)
+            by_pid = {p.part_id: p for p in bundle.parts}
+            self.assertEqual(set(by_pid.keys()), {"S1", "S2", "CC1", "CC2"})
+            # Open composite inherits composite-level config + assembly name
+            self.assertEqual(by_pid["S1"].orca_config["orca_assembly"], "DualColor_Sign")
+            self.assertEqual(by_pid["S1"].orca_config["enable_support"], "1")
+            self.assertEqual(by_pid["S1"].orca_config["wall_loops"], "4")
+            self.assertEqual(by_pid["S2"].orca_config["orca_assembly"], "DualColor_Sign")
+            self.assertEqual(by_pid["S2"].orca_config["extruder"], "2")
+            # Closed composite with distinct constituent configs exports each constituent on plate 2
+            self.assertEqual(by_pid["CC1"].orca_config["orca_assembly"], "Closed_Logo")
+            self.assertEqual(by_pid["CC1"].orca_config["plate"], "2")
+            self.assertEqual(by_pid["CC2"].orca_config["extruder"], "3")
+
+            # Compile into 3MF -> 2 assemblies on 2 plates with dynamic filament_maps
+            parts_in = [
+                MeshPartInput("Base", v1, f1, by_pid["S1"].orca_config, part_id="S1"),
+                MeshPartInput("Inlay", v2, f2, by_pid["S2"].orca_config, part_id="S2"),
+                MeshPartInput("Closed_Logo_1", v3, f3, by_pid["CC1"].orca_config, part_id="CC1"),
+                MeshPartInput("Closed_Logo_2", v3, f3, by_pid["CC2"].orca_config, part_id="CC2"),
+            ]
+            out_3mf = tmp_dir / "composites.3mf"
+            meta = compile_orca_3mf(parts_in, output_path=out_3mf, bed_size=(180.0, 180.0))
+            self.assertEqual(meta["assembly_count"], 2)
+            self.assertEqual(meta["plate_count"], 2)
+            report = inspect_3mf(out_3mf)
+            self.assertEqual(len(report["plates"]), 2)
+            self.assertEqual(report["plates"][0]["metadata"]["filament_maps"], "1 2")
+            self.assertEqual(report["plates"][1]["metadata"]["filament_maps"], "1 2 3")
+
+    def test_orca_parent_id_overrides_geometric_proximity(self) -> None:
+        from threemf_compiler import group_parts_into_assemblies
+
+        part_a = MeshPartInput("Part_A", *make_box_mesh(0, 0, 0, 20, 20, 10), {"subtype": "normal_part"}, part_id="ID_A")
+        part_b = MeshPartInput("Part_B", *make_box_mesh(50, 0, 0, 70, 20, 10), {"subtype": "normal_part"}, part_id="ID_B")
+        # Drum physically sits right on top of Part_B, but declares orca_parent_id="ID_A"
+        drum = MeshPartInput(
+            "SUP_Drum",
+            *make_box_mesh(52, 2, 0, 68, 18, 8),
+            {"subtype": "normal_part", "orca_support_role": "smart_drum", "orca_parent_id": "ID_A"},
+            part_id="ID_DRUM",
+        )
+        asms = group_parts_into_assemblies([part_a, part_b, drum])
+        by_name = {a.name: [p.name for p in a.parts] for a in asms}
+        self.assertEqual(by_name["Part_A"], ["Part_A", "SUP_Drum"])
+        self.assertEqual(by_name["Part_B"], ["Part_B"])
+
+    def test_multi_plate_copies_keep_bed_xy_pauses_and_object_keys(self) -> None:
+        from threemf_compiler import PrintPauseInput
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "advanced.3mf"
+            # Plate 1: Part A (3 copies, lifted Z=10..26, extruder=2, seam_position=aligned, scarf, detect_overhang_wall=true)
+            p_a = MeshPartInput(
+                "Clip_A",
+                *make_box_mesh(0, 0, 10, 30, 20, 26),
+                {
+                    "subtype": "normal_part",
+                    "plate": "1",
+                    "copies": "3",
+                    "extruder": "2",
+                    "seam_position": "aligned",
+                    "scarf_angle_threshold": "155",
+                    "detect_overhang_wall": "true",
+                },
+                part_id="PID_A",
+            )
+            # Modifier trying to disable supports with boolean false -> normalized & ignored on <object>
+            mod_a = MeshPartInput(
+                "Mod_A",
+                *make_box_mesh(5, 5, 10, 15, 15, 20),
+                {"subtype": "modifier_part", "extra_overrides": "enable_support=false, wall_loops=6"},
+                part_id="PID_MOD",
+            )
+            # Plate 2: Part B with keep_bed_xy=1 at exact positive bed coords X=[10..50], Y=[20..60] -> center (30, 40)
+            p_b = MeshPartInput(
+                "Jig_B",
+                *make_box_mesh(10, 20, 5, 50, 60, 25),
+                {
+                    "subtype": "normal_part",
+                    "plate": "2",
+                    "keep_bed_xy": "1",
+                },
+                part_id="PID_B",
+            )
+            # Excluded part passed directly to compiler (safety net)
+            p_excl = MeshPartInput(
+                "Skip_Hardware",
+                *make_box_mesh(0, 0, 0, 5, 5, 5),
+                {"subtype": "normal_part", "exclude": "1"},
+                part_id="PID_SKIP",
+            )
+
+            pauses = [
+                # Grounded shift for PID_A is -10.0 -> 18.0 - 10.0 + 0.2 = 8.20mm
+                PrintPauseInput(owner_id="PID_A", z_mm=18.0, note="Insert M3 nut", mode="at_face", offset_mm=0.2),
+                # Duplicate within 0.02mm on same plate -> deduplicated!
+                PrintPauseInput(owner_id="PID_A", z_mm=18.21, note="Check fit", mode="at_face", offset_mm=0.0),
+                # Plate 2 pause with custom G-code: shift is -5.0 -> 15.0 - 5.0 = 10.00mm
+                PrintPauseInput(owner_id="PID_B", z_mm=15.0, note="Swap filament", custom_gcode="M600"),
+            ]
+
+            meta = compile_orca_3mf(
+                [p_a, mod_a, p_b, p_excl],
+                output_path=out_3mf,
+                assembly_name="MultiPlate_Job",
+                bed_size=(180.0, 180.0),
+                pauses=pauses,
+            )
+
+            self.assertEqual(meta["plate_count"], 2)
+            self.assertEqual(meta["assembly_count"], 2)
+            self.assertEqual(meta["excluded_parts"], ["Skip_Hardware"])
+            self.assertEqual(len(meta["pauses"]), 2)
+
+            report = inspect_3mf(out_3mf)
+            self.assertTrue(report["has_custom_gcode_per_layer"])
+            self.assertEqual(report["xml_errors"], [])
+            self.assertEqual(len(report["plates"]), 2)
+
+            # Plate 1 has 3 instances of Clip_A (instance_id 0, 1, 2) and filament_maps="1 2"
+            p1_insts = report["plates"][0]["model_instances"]
+            self.assertEqual(len(p1_insts), 3)
+            self.assertEqual([m["instance_id"] for m in p1_insts], ["0", "1", "2"])
+            self.assertEqual(report["plates"][0]["metadata"]["filament_maps"], "1 2")
+
+            # Verify Clip_A object metadata: extruder=2, seam_position=aligned, scarf, detect_overhang_wall=1
+            objs_by_name = {o["metadata"]["name"]: o["metadata"] for o in report["objects"]}
+            self.assertEqual(objs_by_name["Clip_A"]["extruder"], "2")
+            self.assertEqual(objs_by_name["Clip_A"]["seam_position"], "aligned")
+            self.assertEqual(objs_by_name["Clip_A"]["scarf_angle_threshold"], "155")
+            self.assertEqual(objs_by_name["Clip_A"]["detect_overhang_wall"], "1")
+            self.assertNotIn("enable_support", objs_by_name["Clip_A"])
+
+            # Verify Jig_B kept exact bed XY center (30.0, 40.0)
+            asm_by_name = {a["name"]: a for a in meta["assemblies"]}
+            self.assertEqual(asm_by_name["Jig_B"]["plate_xy_mm"], [30.0, 40.0])
+
+            # Verify 3 copies on Plate 1 don't overlap each other (width=30, depth=20)
+            inst_pts = [inst["plate_xy_mm"] for inst in asm_by_name["Clip_A"]["instances"]]
+            self.assertEqual(len(inst_pts), 3)
+            for idx_i in range(len(inst_pts)):
+                for idx_j in range(idx_i + 1, len(inst_pts)):
+                    dx = abs(inst_pts[idx_i][0] - inst_pts[idx_j][0])
+                    dy = abs(inst_pts[idx_i][1] - inst_pts[idx_j][1])
+                    self.assertTrue(dx >= 35.9 or dy >= 25.9, f"Copies overlapped: {inst_pts}")
+
+            # Verify pauses XML content (type=1 pause_print + type=3 M600)
+            self.assertEqual(len(report["pauses"]), 2)
+            pause_p1 = next(p for p in report["pauses"] if p["plate_id"] == "1")
+            pause_p2 = next(p for p in report["pauses"] if p["plate_id"] == "2")
+            self.assertEqual(pause_p1["top_z"], "8.20")
+            self.assertEqual(pause_p1["type"], "1")
+            self.assertEqual(pause_p1["gcode"], "pause_print")
+            self.assertIn("Insert M3 nut", pause_p1["extra"])
+            self.assertIn("Check fit", pause_p1["extra"])
+            self.assertEqual(pause_p2["top_z"], "10.00")
+            self.assertEqual(pause_p2["type"], "3")
+            self.assertEqual(pause_p2["gcode"], "M600")
+
+            # Verify Content_Types includes xml and <build> has 4 items (3 copies + 1)
+            with zipfile.ZipFile(out_3mf, "r") as zf:
+                ct = zf.read("[Content_Types].xml").decode("utf-8")
+                self.assertIn('Extension="xml"', ct)
+                ns = {"m": "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"}
+                root_m = ET.fromstring(zf.read("3D/3dmodel.model"))
+                self.assertEqual(len(root_m.findall("m:build/m:item", ns)), 4)
+
+    def test_bed_overflow_records_compiler_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_3mf = Path(tmp) / "overflow.3mf"
+            huge = MeshPartInput("Huge", *make_box_mesh(0, 0, 0, 220, 50, 10), {"subtype": "normal_part"})
+            meta = compile_orca_3mf([huge], output_path=out_3mf, bed_size=(180.0, 180.0))
+            self.assertTrue(any("extends outside" in w for w in meta["warnings"]))
+
+    def test_onshape_client_retries_redirect_auth_stripping_gzip_and_401(self) -> None:
+        import gzip
+        from onshape_client import OnshapeClient, _StdlibResponse, _maybe_decompress_gzip
+
+        # 1. Gzip decompression helper
+        raw_payload = b"solid Cube\nendsolid Cube\n"
+        gz_payload = gzip.compress(raw_payload)
+        self.assertEqual(_maybe_decompress_gzip(gz_payload, {"Content-Encoding": "gzip"}), raw_payload)
+        self.assertEqual(_maybe_decompress_gzip(raw_payload, {}), raw_payload)
+
+        # 2. Retries on 429 (with Retry-After) + 503 then succeeds
+        client = OnshapeClient(access_key="ak_123456", secret_key="sk_123456", max_retries=3, retry_base_delay=0.0)
+        attempts = {"n": 0}
+        seen_auths: list[tuple[str, bool]] = []
+
+        def fake_send_once(http_client, method, url, *, params, json_body, headers):
+            attempts["n"] += 1
+            seen_auths.append((url, "Authorization" in headers))
+            if attempts["n"] == 1:
+                return _StdlibResponse(429, {"Retry-After": "0"}, url, b"rate limited")
+            if attempts["n"] == 2:
+                return _StdlibResponse(503, {}, url, b"unavailable")
+            if attempts["n"] == 3:
+                return _StdlibResponse(
+                    307,
+                    {"Location": "https://cad-eu.onshape.com/api/v6/redirected"},
+                    url,
+                    b"",
+                )
+            if attempts["n"] == 4:
+                return _StdlibResponse(
+                    307,
+                    {"Location": "https://s3.amazonaws.com/bucket/part.stl"},
+                    url,
+                    b"",
+                )
+            return _StdlibResponse(200, {}, url, b"STL_OK")
+
+        client._get_pooled_client = lambda: None  # type: ignore[method-assign]
+        client._send_once = fake_send_once  # type: ignore[method-assign]
+        resp = client._request("GET", "/api/v6/test")
+        self.assertEqual(resp.content, b"STL_OK")
+        self.assertEqual(attempts["n"], 5)
+        self.assertEqual(client.api_call_count, 1)
+        # Auth preserved on cad-eu.onshape.com, stripped on s3.amazonaws.com!
+        self.assertTrue(seen_auths[3][1])
+        self.assertFalse(seen_auths[4][1])
+
+        # 3. 401 actionable error message
+        client._send_once = lambda *a, **kw: _StdlibResponse(401, {}, "https://cad.onshape.com/x", b"")  # type: ignore[method-assign]
+        with self.assertRaises(RuntimeError) as ctx:
+            client._request("GET", "/x")
+        self.assertIn("401 Unauthorized", str(ctx.exception))
+        self.assertIn("ak_1...", str(ctx.exception))
+
+    def test_drc_arcs_retractions_pauses_and_multi_filament_slice_stats(self) -> None:
+        from unittest.mock import patch
+        from orca_runner import run_headless_slice
+
+        # Retraction-only moves under M83 and M82 must NOT count as outer walls; G2/G3 arcs MUST count!
+        gcode = "\n".join(
+            [
+                "; total layer number: 4",
+                "M83",
+                ";LAYER_CHANGE",
+                ";Z:0.2",
+                ";TYPE:Outer wall",
+                "G1 X10 Y10 E-0.8 F2400 ; retraction must not count",
+                "G2 X20 Y10 I5 J0 E0.45 F1800",
+                "G3 X10 Y10 I-5 J0 E0.45 F1800",
+                ";LAYER_CHANGE",
+                ";Z:0.4",
+                "; PAUSE_PRINT",
+                "M600",
+                ";LAYER_CHANGE",
+                ";Z:0.6",
+                "M82",
+                "G92 E1.0",
+                ";TYPE:Outer wall",
+                "G1 X15 Y15 E0.2 ; absolute retraction (dE=-0.8) must not count",
+                "G1 X25 Y15 E1.5 ; positive extrusion (dE=+1.3) counts",
+                ";LAYER_CHANGE",
+                ";Z:0.8",
+                "M400 U1",
+                "; estimated printing time (normal mode) = 1h 2m 15s",
+                "; filament used [g] = 10.50, 4.25",
+                "; filament used [mm] = 3500.0, 1500.0",
+            ]
+        )
+        drc = analyze_gcode_drc(gcode)
+        self.assertEqual(drc["outer_wall_moves"], 3)  # G2 + G3 + positive G1
+        self.assertEqual(len(drc["pause_layers"]), 2)
+        self.assertEqual(drc["pause_layers"][0], {"layer": 2, "z_mm": 0.4, "command": "M600"})
+        self.assertEqual(drc["pause_layers"][1], {"layer": 4, "z_mm": 0.8, "command": "M400 U1"})
+
+        # Fallback G-code stats: colon layer count + parsed estimated_seconds + summed CSV filaments
+        fb_stats = parse_slice_stats("", gcode)
+        self.assertEqual(fb_stats["layer_count"], 4)
+        self.assertEqual(fb_stats["estimated_seconds"], 3735)
+        self.assertEqual(fb_stats["filament_weight_g"], 14.75)
+        self.assertEqual(fb_stats["filament_length_m"], 5.0)
+
+        # ElementTree multi-filament slice_info.config summing
+        multi_xml = (
+            "<config><plate>"
+            '<metadata key="index" value="1"/>'
+            '<metadata key="prediction" value="1800"/>'
+            '<filament id="1" type="PETG" used_g="12.30" used_m="4.10"/>'
+            '<filament id="2" type="PLA" used_g="2.70" used_m="0.90"/>'
+            "</plate></config>"
+        )
+        et_stats = parse_slice_stats(multi_xml, gcode, plate_index=1)
+        self.assertEqual(et_stats["estimated_seconds"], 1800)
+        self.assertEqual(et_stats["filament_weight_g"], 15.0)
+        self.assertEqual(et_stats["filament_length_m"], 5.0)
+        self.assertEqual(len(et_stats["filaments"]), 2)
+
+        # Multi-plate run_headless_slice passes --slice 0 and ;-joined --load-filaments
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_dir = tmp_dir / "out"
+            dummy_3mf = tmp_dir / "in.3mf"
+            dummy_3mf.write_bytes(b"")
+            captured_cmd: list[str] = []
+
+            def fake_run(cmd, **kwargs):
+                captured_cmd.extend(cmd)
+                sliced_path = Path(cmd[cmd.index("--export-3mf") + 1])
+                with zipfile.ZipFile(sliced_path, "w") as zf:
+                    zf.writestr("Metadata/plate_1.gcode", ";LAYER_CHANGE\n;TYPE:Outer wall\nG1 X1 Y1 E0.5\n")
+                    zf.writestr("Metadata/plate_2.gcode", ";LAYER_CHANGE\n;TYPE:Outer wall\nG2 X2 Y2 I1 J0 E0.5\nM601\n")
+                    zf.writestr(
+                        "Metadata/slice_info.config",
+                        "<config>"
+                        '<plate><metadata key="index" value="1"/><metadata key="prediction" value="600"/><filament used_g="5.0" used_m="1.5"/></plate>'
+                        '<plate><metadata key="index" value="2"/><metadata key="prediction" value="900"/><filament used_g="8.0" used_m="2.5"/></plate>'
+                        "</config>",
+                    )
+                from types import SimpleNamespace
+
+                return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+            with patch("orca_runner.subprocess.run", side_effect=fake_run):
+                res = run_headless_slice(
+                    orca_binary=str(tmp_dir / "orca"),
+                    printer_json=str(tmp_dir / "p.json"),
+                    process_json=str(tmp_dir / "proc.json"),
+                    filament_json=[str(tmp_dir / "f1.json"), str(tmp_dir / "f2.json")],
+                    compiled_3mf=dummy_3mf,
+                    output_dir=out_dir,
+                    plate_count=2,
+                )
+            self.assertEqual(captured_cmd[captured_cmd.index("--slice") + 1], "0")
+            self.assertIn(";", captured_cmd[captured_cmd.index("--load-filaments") + 1])
+            self.assertEqual(sorted(res.plates_gcode.keys()), [1, 2])
+            self.assertEqual(res.stats["estimated_seconds"], 1500)
+            self.assertEqual(res.stats["filament_weight_g"], 13.0)
+            self.assertEqual(len(res.drc["pause_layers"]), 1)
+            self.assertEqual(res.drc["pause_layers"][0]["plate_id"], 2)
+
+    def test_content_addressed_cache_hit_config_isolation_and_force_reload(self) -> None:
+        from onshape_client import ExportedPart, StudioExportBundle
+        from send_to_orca import compile_onshape_studio_to_3mf
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_root = Path(tmp) / "cache"
+            export_calls = {"count": 0}
+
+            class TrackingClient:
+                def __init__(self) -> None:
+                    self.api_call_count = 0
+
+                def lock_microversion(self, did: str, wvm: str, wvmid: str) -> str:
+                    self.api_call_count += 1
+                    return "mv_same_123"
+
+                def export_studio_data(self, **kwargs) -> StudioExportBundle:
+                    export_calls["count"] += 1
+                    self.api_call_count += 3
+                    out_dir: Path = kwargs["out_dir"]
+                    stl = out_dir / "stls" / "01_Box.stl"
+                    write_binary_stl(stl, *make_box_mesh(0, 0, 0, 20, 20, 10))
+                    return StudioExportBundle(
+                        microversion_id=kwargs["wvmid"],
+                        parts=[ExportedPart("P1", "Box", stl, {"subtype": "normal_part"})],
+                        pauses=[],
+                        excluded_names=[],
+                        api_calls=3,
+                        used_bulk_stl=True,
+                    )
+
+            cfg_a = {
+                "cache": {"root_dir": str(cache_root)},
+                "onshape": {"base_url": "https://cad.onshape.com", "stl_angle_tolerance": 0.08, "stl_chord_tolerance": 0.02},
+                "build_plate": {"width_mm": 180, "depth_mm": 180},
+            }
+            client = TrackingClient()
+
+            # 1. Cold compile -> exports from Onshape
+            r1 = compile_onshape_studio_to_3mf(
+                did="doc1", wvm="w", wvmid="w1", eid="e1", configuration="Size=Small", cfg=cfg_a, client=client  # type: ignore[arg-type]
+            )
+            self.assertFalse(r1["cache_hit"])
+            self.assertEqual(export_calls["count"], 1)
+            self.assertEqual(r1["api_calls"], 4)
+
+            # 2. Same mid & config -> instant cache hit with 1 API call (lock_microversion only!)
+            r2 = compile_onshape_studio_to_3mf(
+                did="doc1", wvm="w", wvmid="w1", eid="e1", configuration="Size=Small", cfg=cfg_a, client=client, previous_mid="mv_same_123"  # type: ignore[arg-type]
+            )
+            self.assertTrue(r2["cache_hit"])
+            self.assertTrue(r2["unchanged"])
+            self.assertEqual(export_calls["count"], 1)
+            self.assertEqual(r2["api_calls"], 1)
+            self.assertEqual(r2["job_dir"], r1["job_dir"])
+
+            # 3. Different Onshape configuration -> isolated cache dir!
+            r3 = compile_onshape_studio_to_3mf(
+                did="doc1", wvm="w", wvmid="w1", eid="e1", configuration="Size=Large", cfg=cfg_a, client=client  # type: ignore[arg-type]
+            )
+            self.assertFalse(r3["cache_hit"])
+            self.assertEqual(export_calls["count"], 2)
+            self.assertNotEqual(r3["job_dir"], r1["job_dir"])
+
+            # 4. force=True bypasses cache
+            r4 = compile_onshape_studio_to_3mf(
+                did="doc1", wvm="w", wvmid="w1", eid="e1", configuration="Size=Small", cfg=cfg_a, client=client, force=True  # type: ignore[arg-type]
+            )
+            self.assertFalse(r4["cache_hit"])
+            self.assertEqual(export_calls["count"], 3)
+
+    def test_decode_fs_studio_data_unwraps_configs_composites_and_pauses(self) -> None:
+        from onshape_client import decode_fs_studio_data
+
+        def fs_str(v: str) -> dict:
+            return {"btType": "BTFSValueString-1422", "value": v}
+
+        def fs_num(v: float) -> dict:
+            return {"btType": "BTFSValueNumber-772", "value": v}
+
+        def fs_bool(v: bool) -> dict:
+            return {"btType": "BTFSValueBoolean-1195", "value": v}
+
+        def fs_arr(items: list) -> dict:
+            return {"btType": "BTFSValueArray-1499", "value": items}
+
+        def fs_map(pairs: dict) -> dict:
+            return {
+                "btType": "BTFSValueMap-59",
+                "value": [
+                    {"btType": "BTFSValueMapEntry-2077", "key": fs_str(k), "value": v}
+                    for k, v in pairs.items()
+                ],
+            }
+
+        payload = fs_map(
+            {
+                "configs": fs_map(
+                    {
+                        "JHD": fs_map(
+                            {
+                                "subtype": fs_str("normal_part"),
+                                "enable_support": fs_bool(True),
+                                "wall_loops": fs_num(4.0),
+                                "extra_overrides": fs_str("ironing_type=top"),
+                            }
+                        )
+                    }
+                ),
+                "composites": fs_arr(
+                    [
+                        fs_map(
+                            {
+                                "composite_id": fs_str("CMP1"),
+                                "name": fs_str("Sign_Assembly"),
+                                "constituent_ids": fs_arr([fs_str("JHD"), fs_str("JHE")]),
+                                "orca_config": fs_map({"plate": fs_str("2")}),
+                            }
+                        )
+                    ]
+                ),
+                "pauses": fs_arr(
+                    [
+                        fs_map(
+                            {
+                                "owner_id": fs_str("JHD"),
+                                "z_mm": fs_num(12.4),
+                                "z_min_mm": fs_num(12.4),
+                                "z_max_mm": fs_num(12.4),
+                                "note": fs_str("Drop in magnet"),
+                                "mode": fs_str("at_face"),
+                                "offset_mm": fs_num(0.2),
+                                "custom_gcode": fs_str(""),
+                            }
+                        )
+                    ]
+                ),
+            }
+        )
+
+        # Default parse_extra=False preserves raw extra_overrides until visible parts are filtered
+        data = decode_fs_studio_data(payload)
+        self.assertEqual(data.configs["JHD"]["enable_support"], "1")
+        self.assertEqual(data.configs["JHD"]["wall_loops"], "4")
+        self.assertEqual(data.configs["JHD"]["extra_overrides"], "ironing_type=top")
+        self.assertEqual(len(data.composites), 1)
+        self.assertEqual(data.composites[0]["name"], "Sign_Assembly")
+        self.assertEqual(data.composites[0]["constituent_ids"], ["JHD", "JHE"])
+        self.assertEqual(len(data.pauses), 1)
+        self.assertEqual(data.pauses[0].owner_id, "JHD")
+        self.assertAlmostEqual(data.pauses[0].z_mm, 12.4)
+        self.assertEqual(data.pauses[0].note, "Drop in magnet")
+
+        # Backward-compatible decode_fs_map still returns flat parsed configs
+        flat = decode_fs_map(payload)
+        self.assertEqual(flat["JHD"]["ironing_type"], "top")
+        self.assertNotIn("extra_overrides", flat["JHD"])
+
+    def test_fastapi_runtime_endpoints_csrf_reload_and_streaming(self) -> None:
+        try:
+            from fastapi.testclient import TestClient
+            import app as bridge_app
+        except ImportError:
+            self.skipTest("fastapi/testclient not installed in this Python interpreter")
+
+        from unittest.mock import patch
+        from onshape_client import ExportedPart
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg_file = tmp_dir / "config.yaml"
+            cache_root = tmp_dir / "cache"
+            cfg_file.write_text(
+                "\n".join(
+                    [
+                        "server:",
+                        "  host: '127.0.0.1'",
+                        "  port: 8765",
+                        "orca:",
+                        f"  binary: '{(tmp_dir / 'orca').as_posix()}'",
+                        f"  printer_json: '{(tmp_dir / 'p.json').as_posix()}'",
+                        f"  process_json: '{(tmp_dir / 'proc.json').as_posix()}'",
+                        f"  filament_json: '{(tmp_dir / 'f.json').as_posix()}'",
+                        "  arrange: 0",
+                        "build_plate:",
+                        "  width_mm: 180",
+                        "  depth_mm: 180",
+                        "cache:",
+                        f"  root_dir: '{cache_root.as_posix()}'",
+                        "onshape:",
+                        "  base_url: 'https://cad.onshape.com'",
+                        "  stl_angle_tolerance: 0.08",
+                        "  stl_chord_tolerance: 0.02",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            orig_cfg_path = bridge_app.CONFIG_PATH
+            bridge_app.CONFIG_PATH = cfg_file
+            bridge_app._CONFIG_CACHE = None
+            bridge_app.JOBS.clear()
+
+            try:
+                tc = TestClient(bridge_app.app)
+
+                # 1. Health endpoint
+                h = tc.get("/api/health")
+                self.assertEqual(h.status_code, 200)
+                self.assertEqual(h.json()["status"], "ok")
+
+                # 2. CORS + PNA OPTIONS preflight
+                opt = tc.options(
+                    "/api/compile",
+                    headers={
+                        "Origin": "https://cad.onshape.com",
+                        "Access-Control-Request-Method": "POST",
+                    },
+                )
+                self.assertIn(opt.status_code, (200, 204))
+                self.assertEqual(opt.headers.get("access-control-allow-private-network"), "true")
+
+                # 3. Cross-site CSRF blocked with 403
+                bad_origin = tc.post(
+                    "/api/compile",
+                    json={"did": "d1", "wvm": "w", "wvmid": "w1", "eid": "e1"},
+                    headers={"Origin": "https://evil.example"},
+                )
+                self.assertEqual(bad_origin.status_code, 403)
+
+                bad_sec = tc.post(
+                    "/api/compile",
+                    json={"did": "d1", "wvm": "w", "wvmid": "w1", "eid": "e1"},
+                    headers={"Sec-Fetch-Site": "cross-site"},
+                )
+                self.assertEqual(bad_sec.status_code, 403)
+
+                # 4. Path-traversal ID returns HTTP 400 (not 500)
+                bad_id = tc.post(
+                    "/api/compile",
+                    json={"did": "../evil", "wvm": "w", "wvmid": "w1", "eid": "e1"},
+                )
+                self.assertEqual(bad_id.status_code, 400)
+
+                # 5. Compile + smart unchanged reload + multi-plate G-code streaming
+                out_3mf = cache_root / "d1" / "e1" / "mv1_hash" / "compiled.3mf"
+                compile_orca_3mf(
+                    [MeshPartInput("Box", *make_box_mesh(0, 0, 0, 20, 20, 10), {"subtype": "normal_part"}, part_id="P1")],
+                    output_path=out_3mf,
+                )
+                p1_gcode = out_3mf.parent / "plate_1.gcode"
+                p2_gcode = out_3mf.parent / "plate_2.gcode"
+                p1_gcode.write_text(";PLATE1\nG1 X1 Y1 E0.1\n", encoding="utf-8")
+                p2_gcode.write_text(";PLATE2\nG1 X2 Y2 E0.2\n", encoding="utf-8")
+
+                def fake_compile(**kwargs):
+                    is_force = bool(kwargs.get("force", False))
+                    prev_mid = kwargs.get("previous_mid")
+                    return {
+                        "microversion_id": "mv1",
+                        "job_dir": out_3mf.parent,
+                        "compiled_3mf": out_3mf,
+                        "compile_meta": {"part_count": 1, "assembly_count": 1, "plate_count": 2},
+                        "exported_parts": [ExportedPart("P1", "Box", out_3mf.parent / "box.stl", {"subtype": "normal_part"})],
+                        "cache_hit": not is_force and prev_mid == "mv1",
+                        "unchanged": not is_force and prev_mid == "mv1",
+                        "api_calls": 1 if (not is_force and prev_mid == "mv1") else 4,
+                    }
+
+                with patch.object(bridge_app, "compile_onshape_studio_to_3mf", side_effect=fake_compile):
+                    comp = tc.post(
+                        "/api/compile",
+                        json={"did": "d1", "wvm": "w", "wvmid": "w1", "eid": "e1"},
+                        headers={"Origin": "https://cad.onshape.com"},
+                    )
+                    self.assertEqual(comp.status_code, 200)
+                    job_id = comp.json()["job_id"]
+
+                    # Unchanged reload returns same job_id with unchanged=True
+                    rel = tc.post(f"/api/reload/{job_id}")
+                    self.assertEqual(rel.status_code, 200)
+                    self.assertTrue(rel.json()["unchanged"])
+                    self.assertTrue(rel.json()["cache_hit"])
+                    self.assertEqual(rel.json()["job_id"], job_id)
+
+                    # Force reload via query param creates fresh job
+                    rel_force = tc.post(f"/api/reload/{job_id}?force=true")
+                    self.assertEqual(rel_force.status_code, 200)
+                    self.assertFalse(rel_force.json()["unchanged"])
+                    self.assertNotEqual(rel_force.json()["job_id"], job_id)
+
+                # Attach plate gcode paths to job & verify streaming ?plate=2
+                bridge_app.JOBS[job_id]["gcode_path"] = str(p1_gcode)
+                bridge_app.JOBS[job_id]["plates_gcode"] = {"1": str(p1_gcode), "2": str(p2_gcode)}
+                gc2 = tc.get(f"/api/job/{job_id}/gcode?plate=2")
+                self.assertEqual(gc2.status_code, 200)
+                self.assertIn(";PLATE2", gc2.text)
+
+                # Missing compiled .3mf on open-orca returns 404
+                out_3mf.unlink()
+                open_missing = tc.post(f"/api/open-orca/{job_id}")
+                self.assertEqual(open_missing.status_code, 404)
+            finally:
+                bridge_app.CONFIG_PATH = orig_cfg_path
+                bridge_app._CONFIG_CACHE = None
+                bridge_app.JOBS.clear()
 
 
 if __name__ == "__main__":

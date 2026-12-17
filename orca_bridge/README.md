@@ -1,18 +1,18 @@
-# OrcaBridge MVP (Layers 1 & 2)
+# OrcaBridge Local Daemon & Compiler (Layers 1 & 2)
 
-Zero-friction bridge from an Onshape `Print_Prep` Part Studio to headless Orca Slicer CLI and a local 3D G-code viewer.
+Zero-friction bridge from an Onshape `Print_Prep` Part Studio to OrcaSlicer (`.3mf` compilation, headless CLI slicing, and a local 3D G-code viewer).
 
 ## Files Included
 
-- `../featurescript/OrcaPartConfig.fs` — Milestone 2 Onshape FeatureScript (8-key `orca_config` attribute schema).
-- `probe_orca.py` — Milestone 1 ground-truth `.3mf` inspector & Orca CLI flag verifier.
-- `onshape_client.py` — Milestone 3 microversion-locked Onshape REST client (`m/{mid}` + inline `transientId` readback).
-- `threemf_compiler.py` — Milestone 3 pure-Python binary STL reader + multi-part Orca `.3mf` OPC compiler (no `trimesh`/`numpy` install required).
-- `orca_runner.py` — Milestone 4 headless `orca-slicer` CLI wrapper, `plate_1.gcode` / `slice_info.config` extractor, G-code DRC check, and GUI launcher.
-- `send_to_orca.py` — Compile an Onshape Part Studio straight to an Orca `.3mf` without headless slicing (usable standalone via CLI or via `/export` & `/api/send-to-orca`).
-- `app.py` + `static/slice.html` + `static/viewer.html` — Milestones 4 & 5 local FastAPI daemon (`127.0.0.1:8765`) with CORS + Chrome Private Network Access headers, unified `.3mf` export page, and local 3D G-code previewer.
-- `bookmarklet.js` — Single unified browser bookmarklet (**OrcaBridge**) for `cad.onshape.com`.
-- `test_bridge.py` — Automated offline verification test suite (`python3 -m unittest` or `pytest`).
+- `../featurescript/OrcaPartConfig.fs` — Onshape FeatureScript (`orca_config` body/composite attributes, face modifier shells, and non-destructive `orca_pause` face tags).
+- `onshape_client.py` — Pure-stdlib-compatible microversion-locked Onshape REST client with HTTP connection pooling (`httpx` + `urllib` fallback), exponential-backoff retries (`429`/`5xx`), gzip STL transfer, concurrent `/parts` + `/featurescript` evaluation, Composite Parts + Print Pause readback, pre-STL `exclude=1` filtering, and 1-call bulk grouped ASCII STL export (with concurrent binary fallback).
+- `threemf_compiler.py` — Pure-Python STL reader & multi-part/multi-plate Orca `.3mf` OPC compiler supporting Composite Part assemblies, `orca_parent_id` binding, `plate` / `copies` / `keep_bed_xy` / `exclude` routing keys, dynamic multi-extruder `filament_maps`, layer print pauses (`Metadata/custom_gcode_per_layer.xml`), and low-RAM XML streaming.
+- `orca_runner.py` — Headless `orca-slicer` CLI wrapper supporting multi-filament (`filament_jsons`), multi-plate slicing (`--slice 0`, `plate_*.gcode`), ElementTree multi-extruder `slice_info.config` stats, arc-aware (`G1`/`G2`/`G3`) positive-extrusion G-code DRC with pause-layer detection, and detached GUI launching.
+- `send_to_orca.py` — Standalone CLI & shared compile helper with content-addressed microversion caching (`<did>/<eid>/<mid>_<config_hash>`).
+- `app.py` + `static/slice.html` + `static/viewer.html` — Local FastAPI daemon (`127.0.0.1:8765`) with cached config loading, CORS + Chrome Private Network Access + Origin/Sec-Fetch-Site CSRF protection, atomic per-job manifests, smart unchanged-microversion reload (`POST /api/reload/{job_id}`), and streaming multi-plate G-code (`GET /api/job/{job_id}/gcode?plate=N`).
+- `probe_orca.py` — Ground-truth `.3mf` inspector (objects, parts, plates, print pauses), `cli-check`, `make-sample`, and `slice-test`.
+- `config.example.yaml` — Generic configuration template (copy to `config.yaml`).
+- `test_bridge.py` — Comprehensive offline test suite (`python3 -m unittest` or `pytest`).
 
 ## Quick Start (Managed with `uv`)
 
@@ -24,36 +24,34 @@ Zero-friction bridge from an Onshape `Print_Prep` Part Studio to headless Orca S
    # (Or with zero installs: python3 -m unittest test_bridge.py -v)
    ```
 
-2. **Verify Milestone 1 (Ground-Truth `.3mf` & CLI Probe):**
-   - Open `samples/compiled_reference.3mf` in Orca Slicer GUI and verify all 3 bodies (`normal_part`, `modifier_part`, `support_blocker`) load locked together with overrides intact.
-   - Inspect any Orca-exported `.3mf` or check your local CLI flags:
-     ```bash
-     uv run probe_orca.py inspect samples/compiled_reference.3mf --dump-xml
-     uv run probe_orca.py cli-check --orca "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer"
-     ```
+2. **Verify `.3mf` & CLI Probe:**
+   ```bash
+   uv run probe_orca.py make-sample samples/compiled_reference.3mf
+   uv run probe_orca.py inspect samples/compiled_reference.3mf --dump-xml
+   uv run probe_orca.py cli-check --orca "/path/to/orca-slicer"
+   uv run probe_orca.py slice-test --config config.yaml --input samples/compiled_reference.3mf
+   ```
 
-3. **Install Milestone 2 (Onshape FeatureScript):**
-   In Onshape, create a Feature Studio named `OrcaPartConfig`, paste `../featurescript/OrcaPartConfig.fs`, commit a named version, and add **Orca Part Config** to your toolbar.
-
-4. **Configure credentials & Orca profile paths:**
+3. **Configure credentials & Orca profile paths:**
    ```bash
    cp .env.example .env
+   cp config.example.yaml config.yaml
    # Add ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY to .env
    # Update Orca binary & profile JSON paths in config.yaml
    ```
 
-5. **Run the local daemon & install the unified bookmarklet:**
+4. **Run the local daemon & install the unified bookmarklet:**
    ```bash
    uv run app.py
    ```
-   Confirm `http://127.0.0.1:8765/api/health`, then install the single **OrcaBridge** bookmarklet from `bookmarklet.js`. Clicking it from an Onshape Part Studio tab opens `/export`, compiles the `.3mf` without auto-launching OrcaSlicer, and gives you buttons to:
+   Confirm `http://127.0.0.1:8765/api/health`, then install the **OrcaBridge** bookmarklet from `bookmarklet.js`. Clicking it from an Onshape Part Studio tab opens `/export` and gives you:
    - **Open in Orca** — launches OrcaSlicer with the compiled `.3mf`
    - **Download .3mf** — downloads the compiled `.3mf`
-   - **Slice** — slices the compiled `.3mf` headlessly and opens the 3D G-code viewer
-   - **Reload Latest Microversion** — re-locks the newest Onshape microversion and recompiles the `.3mf`
+   - **Slice** — slices headlessly (all plates) and opens the offline WebGL2 G-code viewer
+   - **Reload Latest Microversion** — checks Onshape in 1 API call; reuses the immutable cache instantly when unchanged (or pass `?force=true` to force re-export)
 
-6. **Optional standalone CLI (no daemon needed):**
+5. **Optional standalone CLI (no daemon needed):**
    ```bash
    uv run send_to_orca.py "https://cad.onshape.com/documents/<did>/w/<wid>/e/<eid>"
-   # Add --no-open --out ~/Downloads/part.3mf to save without launching Orca
+   # Add --no-open --out ~/Downloads/part.3mf to save without launching Orca, or --force to bypass cache
    ```
