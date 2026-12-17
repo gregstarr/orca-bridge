@@ -920,6 +920,40 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                 self.assertEqual(len(saved_host_cfgs), 1)
                 self.assertIn('"bed_width_mm": 180.0', saved_host_cfgs[0])
 
+    def test_detect_host_orca_presets_reads_preset_bundle_without_disk_conf(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            mod, fake_orca, _, _ = _load_bundled_plugin(tmp_dir, "bundled_host_presets_test")
+
+            class FakePresetBundle:
+                def __init__(self, values: dict[str, Any]) -> None:
+                    self._values = values
+
+                def full_config_value(self, key: str) -> Any:
+                    return self._values.get(key)
+
+            fake_orca.host.preset_bundle = lambda: FakePresetBundle(
+                {
+                    "printer_settings_id": "Prusa MINI 0.4 nozzle - greg",
+                    "print_settings_id": "0.20mm Standard @MINI - Copy",
+                    "filament_settings_id": ["PETG MINI GREG"],
+                }
+            )
+            detected = mod._detect_host_orca_presets()
+            self.assertEqual(detected["printer_settings_id"], "Prusa MINI 0.4 nozzle - greg")
+            self.assertEqual(detected["print_settings_id"], "0.20mm Standard @MINI - Copy")
+            self.assertEqual(detected["filament_settings_id"], ["PETG MINI GREG"])
+
+            # Project-embedded (.3mf) names must be filtered out
+            fake_orca.host.preset_bundle = lambda: FakePresetBundle(
+                {
+                    "printer_settings_id": "(compiled.3mf)",
+                    "print_settings_id": "(compiled.3mf)",
+                    "filament_settings_id": ["(compiled.3mf)"],
+                }
+            )
+            self.assertEqual(mod._detect_host_orca_presets(), {})
+
 
 if __name__ == "__main__":
     unittest.main()

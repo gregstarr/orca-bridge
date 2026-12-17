@@ -742,6 +742,121 @@ def _call_export_studio(
     return str(res_mid), list(res_parts), [], [], 2 + len(res_parts)
 
 
+def _clean_preset_id(value: Any) -> str:
+    """Return a clean preset name, filtering out empty or project-embedded (.3mf) names."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    lower = text.lower()
+    if lower.endswith(".3mf)") or (text.startswith("(") and text.endswith(")")):
+        return ""
+    return text
+
+
+def _detect_host_orca_presets() -> dict[str, Any]:
+    """Read active printer/process/filament preset IDs from OrcaSlicer's live host API.
+
+    Must be called on OrcaSlicer's UI thread (e.g. inside on_message before spawning a
+    background worker). Uses orca.host.preset_bundle() rather than reading OrcaSlicer.conf
+    from disk (which OrcaSlicer's plugin audit hook blocks).
+    """
+    host = getattr(orca, "host", None)
+    if host is None:
+        return {}
+    pb_fn = getattr(host, "preset_bundle", None)
+    if not callable(pb_fn):
+        return {}
+    try:
+        bundle = pb_fn()
+    except Exception:
+        return {}
+    if bundle is None:
+        return {}
+
+    def _read_full(key: str) -> Any:
+        fn = getattr(bundle, "full_config_value", None)
+        if callable(fn):
+            try:
+                return fn(key)
+            except Exception:
+                return None
+        return None
+
+    def _read_collection_selected(attr_name: str) -> str:
+        coll = getattr(bundle, attr_name, None)
+        if coll is None:
+            return ""
+        for method_name in (
+            "get_selected_preset_name",
+            "selected_preset_name",
+            "current_preset_name",
+        ):
+            cand = getattr(coll, method_name, None)
+            try:
+                val = cand() if callable(cand) else cand
+            except Exception:
+                val = None
+            cleaned = _clean_preset_id(val)
+            if cleaned:
+                return cleaned
+        for method_name in ("get_edited_preset", "get_selected_preset"):
+            cand = getattr(coll, method_name, None)
+            if callable(cand):
+                try:
+                    preset_obj = cand()
+                    cleaned = _clean_preset_id(getattr(preset_obj, "name", ""))
+                    if cleaned:
+                        return cleaned
+                except Exception:
+                    pass
+        return ""
+
+    printer_id = _clean_preset_id(_read_full("printer_settings_id")) or _read_collection_selected(
+        "printers"
+    )
+    print_id = _clean_preset_id(_read_full("print_settings_id")) or _read_collection_selected(
+        "prints"
+    )
+
+    fil_ids: list[str] = []
+    raw_fil = _read_full("filament_settings_id")
+    if isinstance(raw_fil, str):
+        cleaned = _clean_preset_id(raw_fil)
+        if cleaned:
+            fil_ids.append(cleaned)
+    elif isinstance(raw_fil, (list, tuple)):
+        for item in raw_fil:
+            cleaned = _clean_preset_id(item)
+            if cleaned:
+                fil_ids.append(cleaned)
+
+    if not fil_ids:
+        raw_fp = getattr(bundle, "filament_presets", None)
+        try:
+            fp_vals = raw_fp() if callable(raw_fp) else raw_fp
+        except Exception:
+            fp_vals = None
+        if isinstance(fp_vals, (list, tuple)):
+            for item in fp_vals:
+                cleaned = _clean_preset_id(item)
+                if cleaned:
+                    fil_ids.append(cleaned)
+
+    if not fil_ids:
+        single_fil = _read_collection_selected("filaments")
+        if single_fil:
+            fil_ids.append(single_fil)
+
+    result: dict[str, Any] = {}
+    if printer_id:
+        result["printer_settings_id"] = printer_id
+    if print_id:
+        result["print_settings_id"] = print_id
+    if fil_ids:
+        result["filament_settings_id"] = fil_ids
+    return result
+
+
 def _call_compile_orca_3mf(
     mesh_parts: list[Any],
     *,
@@ -1816,7 +1931,10 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             label = str(data.get("label") or "").strip()
             open_after = bool(data.get("open_after", True))
             force = bool(data.get("force", False))
-            self._dispatch_worker(self._run_pull, url, label, open_after, not force, force)
+            host_presets = _detect_host_orca_presets()
+            self._dispatch_worker(
+                self._run_pull, url, label, open_after, not force, force, host_presets
+            )
             return
 
         if msg_type == "reload_studio":
@@ -1828,6 +1946,7 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             if not match:
                 self._emit({"type": "error", "message": "Saved Part Studio not found."})
                 return
+            host_presets = _detect_host_orca_presets()
             self._dispatch_worker(
                 self._run_pull,
                 str(match.get("url") or ""),
@@ -1835,6 +1954,7 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
                 open_after,
                 not force,
                 force,
+                host_presets,
             )
             return
 
@@ -1989,6 +2109,7 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
         open_after: bool,
         reuse_cache: bool,
         force: bool = False,
+        host_presets: dict[str, Any] | None = None,
     ) -> None:
         client: Any = None
         try:
@@ -2013,11 +2134,12 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
                 )
                 lock_api_calls = 1
 
-            project_presets = (
-                detect_active_orca_presets()
-                if callable(globals().get("detect_active_orca_presets"))
-                else {}
-            )
+            project_presets: dict[str, Any] = dict(host_presets or {})
+            saved_presets = settings.get("last_presets")
+            if isinstance(saved_presets, dict):
+                for key in ("printer_settings_id", "print_settings_id", "filament_settings_id"):
+                    if not project_presets.get(key) and saved_presets.get(key):
+                        project_presets[key] = saved_presets[key]
             cache_key = _compute_plugin_cache_key(
                 target["configuration"],
                 bed_w,
@@ -2111,6 +2233,8 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             pause_count = len(summary["pauses"])
 
             def _upsert_studio(st: dict[str, Any]) -> list[dict[str, Any]]:
+                if project_presets:
+                    st.setdefault("settings", {})["last_presets"] = dict(project_presets)
                 cur_existing = next((s for s in st["studios"] if s.get("id") == studio_id), None)
                 record = {
                     "id": studio_id,
