@@ -130,7 +130,7 @@ def _compute_plugin_cache_key(
     """Short deterministic hash isolating cache dirs by config, bed size, tolerances, and active presets."""
     presets_sig = json.dumps(project_presets, sort_keys=True) if project_presets else ""
     raw = (
-        f"v5|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
+        f"v6|{configuration}|{bed_width_mm:.2f}x{bed_depth_mm:.2f}"
         f"|{stl_angle_tolerance:.4f}|{stl_chord_tolerance:.4f}|{presets_sig}"
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
@@ -910,6 +910,26 @@ def _detect_host_orca_presets() -> dict[str, Any]:
             fvals = _parse_orca_serialized_list(_read_full(fil_list_key))
             if fvals:
                 result[fil_list_key] = fvals
+
+    # Snapshot the full flattened active configuration so OrcaSlicer does not overwrite
+    # line widths, G-code templates (e.g. before_layer_change_gcode), or printer/filament
+    # settings with factory defaults when opening Metadata/project_settings.config.
+    keys_fn = getattr(bundle, "full_config_keys", None)
+    if printer_id and callable(keys_fn):
+        try:
+            all_keys = keys_fn()
+        except Exception:
+            all_keys = None
+        if isinstance(all_keys, (list, tuple)):
+            full_cfg: dict[str, Any] = {}
+            for key in all_keys:
+                if not isinstance(key, str) or not key:
+                    continue
+                val = _read_full(key)
+                if val is not None:
+                    full_cfg[key] = val
+            if full_cfg:
+                result["full_config"] = full_cfg
     return result
 
 
@@ -2193,6 +2213,10 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             project_presets: dict[str, Any] = dict(host_presets or {})
             saved_presets = settings.get("last_presets")
             if isinstance(saved_presets, dict):
+                if not project_presets.get("full_config") and isinstance(
+                    saved_presets.get("full_config"), dict
+                ):
+                    project_presets["full_config"] = saved_presets["full_config"]
                 for key in (
                     "printer_settings_id",
                     "print_settings_id",

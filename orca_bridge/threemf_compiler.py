@@ -2088,63 +2088,81 @@ def compile_orca_3mf(
                 s = s[1:-1].replace('\\"', '"').replace("\\\\", "\\").strip()
             return s
 
-        printer_id = _strip_outer_quotes(presets_in.get("printer_settings_id"))
-        print_id = _strip_outer_quotes(presets_in.get("print_settings_id"))
-        raw_fils = presets_in.get("filament_settings_id")
-        fil_ids: list[str] = []
-        if isinstance(raw_fils, str):
-            s_fil = _strip_outer_quotes(raw_fils)
-            if s_fil:
-                fil_ids = [s_fil]
-        elif isinstance(raw_fils, (list, tuple)):
-            fil_ids = [
-                _strip_outer_quotes(f)
-                for f in raw_fils
-                if _strip_outer_quotes(f)
-            ]
-
-        if printer_id and not _is_project_preset_name(printer_id):
-            project_settings_payload["printer_settings_id"] = printer_id
-            for scalar_key in ("printer_model", "printer_variant", "printer_technology"):
-                sval = _strip_outer_quotes(presets_in.get(scalar_key))
-                if sval:
-                    project_settings_payload[scalar_key] = sval
-            for list_key in ("nozzle_diameter", "nozzle_type"):
-                raw_lv = presets_in.get(list_key)
-                if isinstance(raw_lv, str) and _strip_outer_quotes(raw_lv):
-                    project_settings_payload[list_key] = [_strip_outer_quotes(raw_lv)]
-                elif isinstance(raw_lv, (list, tuple)):
-                    cleaned_lv = [_strip_outer_quotes(x) for x in raw_lv if _strip_outer_quotes(x)]
-                    if cleaned_lv:
-                        project_settings_payload[list_key] = cleaned_lv
+        full_cfg = presets_in.get("full_config")
+        if isinstance(full_cfg, dict) and full_cfg:
+            for k, v in full_cfg.items():
+                if not isinstance(k, str) or k in ("from", "name", "version") or v is None:
+                    continue
+                project_settings_payload[k] = v
+            raw_fils = presets_in.get("filament_settings_id")
+            if isinstance(raw_fils, (list, tuple)):
+                clean_fils = [
+                    _strip_outer_quotes(f)
+                    for f in raw_fils
+                    if _strip_outer_quotes(f) and not _is_project_preset_name(_strip_outer_quotes(f))
+                ]
+                if clean_fils and len(clean_fils) < max_extruder_used:
+                    while len(clean_fils) < max_extruder_used:
+                        clean_fils.append(clean_fils[0])
+                    project_settings_payload["filament_settings_id"] = clean_fils
         else:
-            project_settings_payload["printable_area"] = [
-                "0x0",
-                f"{bed_w:g}x0",
-                f"{bed_w:g}x{bed_d:g}",
-                f"0x{bed_d:g}",
-            ]
-        if print_id and not _is_project_preset_name(print_id):
-            project_settings_payload["print_settings_id"] = print_id
-        if fil_ids:
-            clean_fils = [f for f in fil_ids if not _is_project_preset_name(f)]
-            if clean_fils:
-                while len(clean_fils) < max_extruder_used:
-                    clean_fils.append(clean_fils[0])
-                project_settings_payload["filament_settings_id"] = clean_fils
-                for fil_list_key in ("filament_colour", "filament_type"):
-                    raw_flv = presets_in.get(fil_list_key)
-                    cleaned_flv: list[str] = []
-                    if isinstance(raw_flv, str) and _strip_outer_quotes(raw_flv):
-                        cleaned_flv = [_strip_outer_quotes(raw_flv)]
-                    elif isinstance(raw_flv, (list, tuple)):
-                        cleaned_flv = [
-                            _strip_outer_quotes(x) for x in raw_flv if _strip_outer_quotes(x)
-                        ]
-                    if cleaned_flv:
-                        while len(cleaned_flv) < len(clean_fils):
-                            cleaned_flv.append(cleaned_flv[0])
-                        project_settings_payload[fil_list_key] = cleaned_flv[: len(clean_fils)]
+            printer_id = _strip_outer_quotes(presets_in.get("printer_settings_id"))
+            print_id = _strip_outer_quotes(presets_in.get("print_settings_id"))
+            raw_fils = presets_in.get("filament_settings_id")
+            fil_ids: list[str] = []
+            if isinstance(raw_fils, str):
+                s_fil = _strip_outer_quotes(raw_fils)
+                if s_fil:
+                    fil_ids = [s_fil]
+            elif isinstance(raw_fils, (list, tuple)):
+                fil_ids = [
+                    _strip_outer_quotes(f)
+                    for f in raw_fils
+                    if _strip_outer_quotes(f)
+                ]
+
+            if printer_id and not _is_project_preset_name(printer_id):
+                project_settings_payload["printer_settings_id"] = printer_id
+                for scalar_key in ("printer_model", "printer_variant", "printer_technology"):
+                    sval = _strip_outer_quotes(presets_in.get(scalar_key))
+                    if sval:
+                        project_settings_payload[scalar_key] = sval
+                for list_key in ("nozzle_diameter", "nozzle_type"):
+                    raw_lv = presets_in.get(list_key)
+                    if isinstance(raw_lv, str) and _strip_outer_quotes(raw_lv):
+                        project_settings_payload[list_key] = [_strip_outer_quotes(raw_lv)]
+                    elif isinstance(raw_lv, (list, tuple)):
+                        cleaned_lv = [_strip_outer_quotes(x) for x in raw_lv if _strip_outer_quotes(x)]
+                        if cleaned_lv:
+                            project_settings_payload[list_key] = cleaned_lv
+            else:
+                project_settings_payload["printable_area"] = [
+                    "0x0",
+                    f"{bed_w:g}x0",
+                    f"{bed_w:g}x{bed_d:g}",
+                    f"0x{bed_d:g}",
+                ]
+            if print_id and not _is_project_preset_name(print_id):
+                project_settings_payload["print_settings_id"] = print_id
+            if fil_ids:
+                clean_fils = [f for f in fil_ids if not _is_project_preset_name(f)]
+                if clean_fils:
+                    while len(clean_fils) < max_extruder_used:
+                        clean_fils.append(clean_fils[0])
+                    project_settings_payload["filament_settings_id"] = clean_fils
+                    for fil_list_key in ("filament_colour", "filament_type"):
+                        raw_flv = presets_in.get(fil_list_key)
+                        cleaned_flv: list[str] = []
+                        if isinstance(raw_flv, str) and _strip_outer_quotes(raw_flv):
+                            cleaned_flv = [_strip_outer_quotes(raw_flv)]
+                        elif isinstance(raw_flv, (list, tuple)):
+                            cleaned_flv = [
+                                _strip_outer_quotes(x) for x in raw_flv if _strip_outer_quotes(x)
+                            ]
+                        if cleaned_flv:
+                            while len(cleaned_flv) < len(clean_fils):
+                                cleaned_flv.append(cleaned_flv[0])
+                            project_settings_payload[fil_list_key] = cleaned_flv[: len(clean_fils)]
 
         project_settings_json = json.dumps(project_settings_payload, indent=2) + "\n"
         slice_info_xml = (

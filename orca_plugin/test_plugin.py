@@ -929,6 +929,9 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                 def __init__(self, values: dict[str, Any]) -> None:
                     self._values = values
 
+                def full_config_keys(self) -> list[str]:
+                    return list(self._values.keys())
+
                 def full_config_value(self, key: str) -> Any:
                     return self._values.get(key)
 
@@ -944,6 +947,8 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                     "nozzle_type": "brass",
                     "filament_colour": '"#26A69A";"#FF0000"',
                     "filament_type": "PETG;PLA",
+                    "line_width": "110%",
+                    "before_layer_change_gcode": ";BEFORE_LAYER_CHANGE\\nG92 E0\\n",
                 }
             )
             detected = mod._detect_host_orca_presets()
@@ -956,6 +961,8 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
             self.assertEqual(detected["nozzle_diameter"], ["0.4"])
             self.assertEqual(detected["filament_colour"], ["#26A69A", "#FF0000"])
             self.assertEqual(detected["filament_type"], ["PETG", "PLA"])
+            self.assertEqual(detected["full_config"]["line_width"], "110%")
+            self.assertIn("G92 E0", detected["full_config"]["before_layer_change_gcode"])
 
             # Project-embedded (.3mf) names must be filtered out
             fake_orca.host.preset_bundle = lambda: FakePresetBundle(
