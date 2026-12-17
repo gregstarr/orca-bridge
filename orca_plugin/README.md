@@ -29,10 +29,10 @@ Or build only and copy `orca_plugin/dist/onshape_bridge/onshape_bridge.py` manua
 - **Linux:** `${XDG_CONFIG_HOME:-~/.config}/OrcaSlicer/orca_plugins/onshape_bridge/` (also supports Flatpak and Snap directories)
 
 Then restart **OrcaSlicer 2.5+**:
-1. Open **File → Plugins** and confirm **Onshape Bridge** is enabled.
+1. Open **File → Plugins**, select **Onshape Bridge**, and confirm it is enabled.
 2. Approve the one-time permission prompt (`cad.onshape.com` / configured enterprise HTTPS origin + Onshape/S3 redirect hosts, threads, and local launcher).
-3. Switch to the **Onshape** tab, click **API Settings**, enter your Onshape Access Key and Secret Key (from `https://dev-portal.onshape.com/keys`), and click **Test Connection** + **Save Settings**.
-4. Paste any Onshape Part Studio URL, press **Enter** (or click **Pull & Open in Orca** / **Compile Only**) — saved studios stay pinned with one-click **Reload Latest**, **Force Pull**, **Open .3mf**, **Reveal File**, and **Check Updates**.
+3. In the **File → Plugins → Onshape Bridge → Config** tab, enter your Onshape Access Key and Secret Key (from `https://dev-portal.onshape.com/keys`), choose your build plate preset, and click **Save Configuration**.
+4. Switch to the **Onshape** tab, optionally click **Test Connection**, paste any Onshape Part Studio URL, and press **Enter** (or click **Pull & Open in Orca** / **Compile Only**) — saved studios stay pinned with one-click **Reload Latest**, **Force Pull**, **Open .3mf**, **Reveal File**, and **Check Updates**.
 
 ## Testing
 

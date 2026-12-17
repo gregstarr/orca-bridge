@@ -4082,6 +4082,225 @@ def _build_network_permissions(storage_dir: Path | None = None) -> list[str]:
     return hosts
 
 
+CONFIG_UI_HTML = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Onshape Bridge Configuration</title>
+<style>
+  :root {
+    --bg: #181a1f;
+    --panel: #20242c;
+    --panel-2: #14171c;
+    --border: #2e3440;
+    --text: #eceff4;
+    --muted: #9aa5b5;
+    --accent: #00ae42;
+    --accent-hover: #00c44b;
+    --danger: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 14px 16px 20px;
+    line-height: 1.45;
+  }
+  .stack { display: flex; flex-direction: column; gap: 12px; max-width: 720px; }
+  .section {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 9px; padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+  .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+  .row-between { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); flex: 1; min-width: 150px; }
+  input[type="text"], input[type="password"], input[type="number"] {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px;
+    color: var(--text); padding: 8px 10px; font-size: 13px; width: 100%;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent); color: #09130c; border: none; border-radius: 6px;
+    padding: 7px 12px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.secondary { background: #2b313c; color: var(--text); border: 1px solid var(--border); font-weight: 500; }
+  button.secondary:hover { background: #343b48; }
+  button.small { padding: 4px 9px; font-size: 11.5px; }
+  button.danger { background: rgba(239,68,68,0.16); color: #fca5a5; border: 1px solid rgba(239,68,68,0.4); }
+  button.danger:hover { background: rgba(239,68,68,0.28); }
+  .mono { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .msg {
+    display: none; padding: 8px 10px; border-radius: 7px; font-size: 12.5px;
+    border: 1px solid var(--border); background: var(--panel-2);
+  }
+  .msg.visible { display: block; }
+  .msg.ok { border-color: rgba(0,174,66,0.5); color: #86efac; }
+  .msg.err { border-color: rgba(239,68,68,0.55); color: #fecaca; }
+</style>
+</head>
+<body>
+<div class="stack">
+  <div class="section">
+    <div class="title">Onshape API Credentials</div>
+    <div class="row">
+      <label>Access Key
+        <input id="cfg-ak" type="text" placeholder="Onshape Access Key" autocomplete="off" />
+      </label>
+      <label>Secret Key
+        <input id="cfg-sk" type="password" placeholder="Onshape Secret Key" autocomplete="off" />
+      </label>
+      <button id="cfg-toggle-sk" class="secondary small" type="button" style="margin-bottom:2px;">Show</button>
+    </div>
+    <div class="row">
+      <label>Onshape Base URL (https:// required)
+        <input id="cfg-base-url" type="text" value="https://cad.onshape.com" />
+      </label>
+    </div>
+    <div class="mono">Generate keys at https://dev-portal.onshape.com/keys (enable "Application can read your documents").</div>
+  </div>
+
+  <div class="section">
+    <div class="title">Build Plate &amp; STL Export</div>
+    <div class="row">
+      <label style="max-width:150px">Bed Width (mm)
+        <input id="cfg-bed-w" type="number" step="1" min="50" value="180" />
+      </label>
+      <label style="max-width:150px">Bed Depth (mm)
+        <input id="cfg-bed-d" type="number" step="1" min="50" value="180" />
+      </label>
+      <label style="max-width:150px">STL Angle Tol (rad)
+        <input id="cfg-angle-tol" type="number" step="0.01" min="0.005" value="0.08" />
+      </label>
+      <label style="max-width:150px">STL Chord Tol (mm)
+        <input id="cfg-chord-tol" type="number" step="0.005" min="0.001" value="0.02" />
+      </label>
+    </div>
+    <div class="row">
+      <span class="mono">Bed Presets:</span>
+      <button class="secondary small js-preset" data-w="180" data-d="180" type="button">180×180 MINI</button>
+      <button class="secondary small js-preset" data-w="250" data-d="250" type="button">250×250</button>
+      <button class="secondary small js-preset" data-w="256" data-d="256" type="button">256×256</button>
+    </div>
+  </div>
+
+  <div class="row-between">
+    <div class="row">
+      <button id="cfg-save" type="button">Save Configuration</button>
+      <button id="cfg-clear-keys" class="danger" type="button">Clear Keys</button>
+    </div>
+    <span class="mono">Use "Test Connection" in the Onshape tab to verify.</span>
+  </div>
+  <div id="cfg-msg" class="msg"></div>
+</div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  function showMsg(text, kind) {
+    const el = $('cfg-msg');
+    el.textContent = text;
+    el.className = 'msg visible' + (kind ? ' ' + kind : '');
+  }
+  function applyCfg(raw) {
+    let cfg = raw || {};
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch (_) { cfg = {}; }
+    }
+    $('cfg-ak').value = cfg.access_key || '';
+    $('cfg-sk').value = cfg.secret_key || '';
+    $('cfg-base-url').value = cfg.base_url || 'https://cad.onshape.com';
+    $('cfg-bed-w').value = cfg.bed_width_mm ?? 180;
+    $('cfg-bed-d').value = cfg.bed_depth_mm ?? 180;
+    $('cfg-angle-tol').value = cfg.stl_angle_tolerance ?? 0.08;
+    $('cfg-chord-tol').value = cfg.stl_chord_tolerance ?? 0.02;
+  }
+  async function loadInitial() {
+    try {
+      if (window.orca && typeof window.orca.getConfig === 'function') {
+        const res = await window.orca.getConfig();
+        applyCfg(res);
+      }
+    } catch (e) {
+      showMsg('Could not load saved config: ' + e, 'err');
+    }
+  }
+  async function persist(cfg) {
+    if (!window.orca || typeof window.orca.saveConfig !== 'function') {
+      showMsg('OrcaSlicer config bridge unavailable in this view.', 'err');
+      return false;
+    }
+    try {
+      await window.orca.saveConfig(cfg);
+      return true;
+    } catch (_) {
+      try {
+        await window.orca.saveConfig(JSON.stringify(cfg));
+        return true;
+      } catch (e2) {
+        showMsg('Failed to save configuration: ' + e2, 'err');
+        return false;
+      }
+    }
+  }
+  $('cfg-toggle-sk').addEventListener('click', () => {
+    const inp = $('cfg-sk');
+    const hidden = inp.type === 'password';
+    inp.type = hidden ? 'text' : 'password';
+    $('cfg-toggle-sk').textContent = hidden ? 'Hide' : 'Show';
+  });
+  document.querySelectorAll('.js-preset').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('cfg-bed-w').value = btn.dataset.w;
+      $('cfg-bed-d').value = btn.dataset.d;
+    });
+  });
+  $('cfg-save').addEventListener('click', async () => {
+    const baseUrl = ($('cfg-base-url').value || '').trim() || 'https://cad.onshape.com';
+    if (!baseUrl.startsWith('https://')) {
+      showMsg('Onshape Base URL must start with https://', 'err');
+      return;
+    }
+    const payload = {
+      access_key: ($('cfg-ak').value || '').trim(),
+      secret_key: ($('cfg-sk').value || '').trim(),
+      base_url: baseUrl.replace(/\/+$/, ''),
+      bed_width_mm: Math.max(50, Number($('cfg-bed-w').value) || 180),
+      bed_depth_mm: Math.max(50, Number($('cfg-bed-d').value) || 180),
+      stl_angle_tolerance: Math.max(0.005, Number($('cfg-angle-tol').value) || 0.08),
+      stl_chord_tolerance: Math.max(0.001, Number($('cfg-chord-tol').value) || 0.02),
+    };
+    if (await persist(payload)) {
+      showMsg('Configuration saved.', 'ok');
+    }
+  });
+  $('cfg-clear-keys').addEventListener('click', async () => {
+    $('cfg-ak').value = '';
+    $('cfg-sk').value = '';
+    const baseUrl = (($('cfg-base-url').value || '').trim() || 'https://cad.onshape.com').replace(/\/+$/, '');
+    const payload = {
+      access_key: '',
+      secret_key: '',
+      base_url: baseUrl,
+      bed_width_mm: Math.max(50, Number($('cfg-bed-w').value) || 180),
+      bed_depth_mm: Math.max(50, Number($('cfg-bed-d').value) || 180),
+      stl_angle_tolerance: Math.max(0.005, Number($('cfg-angle-tol').value) || 0.08),
+      stl_chord_tolerance: Math.max(0.001, Number($('cfg-chord-tol').value) || 0.02),
+    };
+    if (await persist(payload)) {
+      showMsg('Saved API keys cleared.', 'ok');
+    }
+  });
+  loadInitial();
+</script>
+</body>
+</html>
+"""
+
+
 PAGE_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -4158,8 +4377,11 @@ PAGE_HTML = """<!doctype html>
   .status-banner.ok { border-color: rgba(0,174,66,0.5); color: #86efac; }
   .status-banner.warn { border-color: rgba(245,158,11,0.55); color: #fde68a; }
   .status-banner.err { border-color: rgba(239,68,68,0.55); color: #fecaca; white-space: pre-wrap; }
-  .settings-drawer { display: none; }
-  .settings-drawer.open { display: flex; }
+  .config-hint {
+    display: none; padding: 10px 12px; border-radius: 8px; font-size: 12.5px;
+    border: 1px solid rgba(245,158,11,0.45); background: rgba(245,158,11,0.1); color: #fde68a;
+  }
+  .config-hint.visible { display: block; }
   .studio-list { display: flex; flex-direction: column; gap: 10px; }
   .studio-item {
     background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
@@ -4209,47 +4431,14 @@ PAGE_HTML = """<!doctype html>
       <div class="subtitle">Pull Part Studios with Composite Assemblies, Print Pauses, Multi-Plate &amp; Orca overrides straight into OrcaSlicer (.3mf).</div>
     </div>
     <div class="row">
-      <span id="key-state" class="mono">Keys: checking...</span>
-      <button id="btn-toggle-settings" class="secondary" type="button">API Settings</button>
+      <span id="key-state" class="mono">Config: checking...</span>
+      <button id="btn-test-conn" class="secondary small" type="button">Test Connection</button>
     </div>
   </header>
 
-  <section id="settings-drawer" class="card settings-drawer">
-    <div class="card-title">Onshape API &amp; Build Plate Settings</div>
-    <div class="row">
-      <label>Onshape Access Key
-        <input id="inp-access-key" type="text" placeholder="Leave blank to keep saved key" autocomplete="off" />
-      </label>
-      <label>Onshape Secret Key
-        <input id="inp-secret-key" type="password" placeholder="Leave blank to keep saved secret" autocomplete="off" />
-      </label>
-    </div>
-    <div class="row">
-      <label>Onshape Base URL (https:// required)
-        <input id="inp-base-url" type="text" value="https://cad.onshape.com" />
-      </label>
-      <label style="max-width:140px">Bed Width (mm)
-        <input id="inp-bed-w" type="number" step="1" min="50" value="180" />
-      </label>
-      <label style="max-width:140px">Bed Depth (mm)
-        <input id="inp-bed-d" type="number" step="1" min="50" value="180" />
-      </label>
-    </div>
-    <div class="row">
-      <span class="mono">Bed Presets:</span>
-      <button class="secondary small js-bed-preset" data-w="180" data-d="180" type="button">180×180 MINI</button>
-      <button class="secondary small js-bed-preset" data-w="250" data-d="250" type="button">250×250</button>
-      <button class="secondary small js-bed-preset" data-w="256" data-d="256" type="button">256×256</button>
-    </div>
-    <div class="row-between">
-      <div class="row">
-        <button id="btn-save-settings" type="button">Save Settings</button>
-        <button id="btn-test-conn" class="secondary" type="button">Test Connection</button>
-        <button id="btn-clear-keys" class="danger" type="button">Clear Keys</button>
-      </div>
-      <span class="mono">Stored locally in OrcaSlicer plugin storage · dev-portal.onshape.com/keys</span>
-    </div>
-  </section>
+  <div id="config-hint" class="config-hint">
+    Onshape API keys are not configured yet. Open <strong>File → Plugins → Onshape Bridge → Config</strong> to enter your Access Key, Secret Key, and build plate size.
+  </div>
 
   <section class="card">
     <div class="card-title">Pull Onshape Part Studio</div>
@@ -4616,62 +4805,25 @@ PAGE_HTML = """<!doctype html>
 
   function applySnapshot(snap) {
     const cfg = snap.settings || {};
+    const bedLabel = (cfg.bed_width_mm || 180) + '×' + (cfg.bed_depth_mm || 180) + ' mm';
     $('key-state').textContent = cfg.has_keys
-      ? 'Keys: configured (' + (cfg.access_key_preview || 'ok') + ')'
-      : 'Keys: not set';
-    $('inp-base-url').value = cfg.base_url || 'https://cad.onshape.com';
-    $('inp-bed-w').value = cfg.bed_width_mm || 180;
-    $('inp-bed-d').value = cfg.bed_depth_mm || 180;
-    if (!cfg.has_keys) {
-      $('settings-drawer').classList.add('open');
-    }
+      ? 'Keys: configured (' + (cfg.access_key_preview || 'ok') + ') · ' + bedLabel
+      : 'Keys: not set · ' + bedLabel;
+    $('config-hint').classList.toggle('visible', !cfg.has_keys);
     renderStudios(snap.studios || []);
   }
-
-  $('btn-toggle-settings').addEventListener('click', () => {
-    $('settings-drawer').classList.toggle('open');
-  });
-
-  document.querySelectorAll('.js-bed-preset').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      $('inp-bed-w').value = btn.dataset.w;
-      $('inp-bed-d').value = btn.dataset.d;
-    });
-  });
-
-  $('btn-save-settings').addEventListener('click', () => {
-    const baseUrl = $('inp-base-url').value.trim();
-    if (baseUrl && !baseUrl.startsWith('https://')) {
-      setStatus('Onshape Base URL must start with https://', 'err');
-      return;
-    }
-    orca.postMessage({
-      type: 'save_settings',
-      access_key: $('inp-access-key').value,
-      secret_key: $('inp-secret-key').value,
-      base_url: baseUrl || 'https://cad.onshape.com',
-      bed_width_mm: Number($('inp-bed-w').value) || 180,
-      bed_depth_mm: Number($('inp-bed-d').value) || 180,
-    });
-    $('inp-access-key').value = '';
-    $('inp-secret-key').value = '';
-  });
 
   $('btn-test-conn').addEventListener('click', () => {
     setBusy(true);
     setStatus('Testing Onshape API connection...');
-    orca.postMessage({
-      type: 'test_connection',
-      access_key: $('inp-access-key').value,
-      secret_key: $('inp-secret-key').value,
-      base_url: $('inp-base-url').value.trim(),
-    });
+    orca.postMessage({ type: 'test_connection' });
   });
 
-  $('btn-clear-keys').addEventListener('click', () => {
-    $('inp-access-key').value = '';
-    $('inp-secret-key').value = '';
-    orca.postMessage({ type: 'clear_keys' });
+  window.addEventListener('focus', () => {
+    if (!state.busy) orca.postMessage({ type: 'ready' });
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && !state.busy) orca.postMessage({ type: 'ready' });
   });
 
   $('btn-check-updates').addEventListener('click', () => {
@@ -4723,7 +4875,6 @@ PAGE_HTML = """<!doctype html>
     } else if (msg.type === 'settings_saved') {
       applySnapshot(msg.snapshot || {});
       setStatus(msg.message || 'Settings saved.', 'ok');
-      if (msg.close_drawer !== false) $('settings-drawer').classList.remove('open');
     } else if (msg.type === 'updates_checked') {
       setBusy(false);
       applySnapshot(msg.snapshot || {});
@@ -4779,14 +4930,22 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
         return PAGE_HTML
 
     def get_default_config(self) -> dict[str, Any]:
-        """Expose non-secret plugin settings to OrcaSlicer's File -> Plugins -> Config tab."""
+        """Expose all plugin settings to OrcaSlicer's File -> Plugins -> Config tab."""
         return {
+            "access_key": "",
+            "secret_key": "",
             "base_url": DEFAULT_BASE_URL,
             "bed_width_mm": DEFAULT_BED_WIDTH_MM,
             "bed_depth_mm": DEFAULT_BED_DEPTH_MM,
             "stl_angle_tolerance": DEFAULT_STL_ANGLE_TOL,
             "stl_chord_tolerance": DEFAULT_STL_CHORD_TOL,
         }
+
+    def has_config_ui(self) -> bool:
+        return True
+
+    def get_config_ui(self) -> str:
+        return CONFIG_UI_HTML
 
     def _read_host_config(self) -> dict[str, Any]:
         get_cfg = getattr(self, "get_config", None)
@@ -4809,6 +4968,8 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
         if not callable(save_cfg):
             return
         payload = {
+            "access_key": str(settings.get("access_key") or ""),
+            "secret_key": str(settings.get("secret_key") or ""),
             "base_url": str(settings.get("base_url") or DEFAULT_BASE_URL),
             "bed_width_mm": float(settings.get("bed_width_mm") or DEFAULT_BED_WIDTH_MM),
             "bed_depth_mm": float(settings.get("bed_depth_mm") or DEFAULT_BED_DEPTH_MM),
@@ -4821,12 +4982,16 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             pass
 
     def _effective_state(self) -> dict[str, Any]:
-        """Load persistent state merged with any overrides edited in OrcaSlicer's Plugins -> Config tab."""
+        """Load persistent state merged with all settings configured in File -> Plugins -> Config."""
         state = self.store.load()
         host_cfg = self._read_host_config()
         if not host_cfg:
             return state
         settings = dict(state["settings"])
+        if isinstance(host_cfg.get("access_key"), str) and host_cfg["access_key"].strip():
+            settings["access_key"] = host_cfg["access_key"].strip()
+        if isinstance(host_cfg.get("secret_key"), str) and host_cfg["secret_key"].strip():
+            settings["secret_key"] = host_cfg["secret_key"].strip()
         if host_cfg.get("base_url"):
             try:
                 settings["base_url"] = _validate_https_base_url(str(host_cfg["base_url"]))
@@ -4921,6 +5086,7 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
                 state["settings"]["secret_key"] = ""
 
             state, _ = self.store.update(_clear)
+            self._write_host_config(state["settings"])
             self._emit(
                 {
                     "type": "settings_saved",
@@ -5022,7 +5188,10 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
             if override_base_url:
                 settings["base_url"] = _validate_https_base_url(override_base_url)
             if not settings.get("access_key") or not settings.get("secret_key"):
-                raise ValueError("Enter your Onshape Access Key and Secret Key first.")
+                raise ValueError(
+                    "Onshape Access Key and Secret Key are not configured. "
+                    "Open File → Plugins → Onshape Bridge → Config to enter them."
+                )
 
             client = self._build_client(settings)
             resp = client._request("GET", "/api/v6/users/sessioninfo")
@@ -5038,7 +5207,7 @@ class OnshapeBridgePage(orca.pages.PagesPluginCapabilityBase):
     def _run_check_updates(self) -> None:
         client: Any = None
         try:
-            state = self.store.load()
+            state = self._effective_state()
             studios = list(state.get("studios") or [])
             if not studios:
                 self._emit(

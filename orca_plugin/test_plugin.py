@@ -233,7 +233,7 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
                 page = page_cls(run_async=False)
                 self.assertEqual(page.get_name(), "Onshape")
                 self.assertIn("orca.postMessage", page.get_ui())
-                self.assertIn("180×180 MINI", page.get_ui())
+                self.assertIn("180×180 MINI", page.get_config_ui())
 
                 # Default bed is 180x180 (Prusa MINI)
                 page.on_message({"type": "ready"})
@@ -885,15 +885,27 @@ class TestOrcaSlicerOnshapePlugin(unittest.TestCase):
             with patch.dict(sys.modules, {"orca": fake_orca, "orca.pages": fake_orca.pages}):
                 page = mod.OnshapeBridgePage(run_async=False)
                 defaults = page.get_default_config()
+                self.assertEqual(defaults["access_key"], "")
+                self.assertEqual(defaults["secret_key"], "")
                 self.assertEqual(defaults["base_url"], "https://cad.onshape.com")
                 self.assertEqual(defaults["bed_width_mm"], 180.0)
                 self.assertEqual(defaults["bed_depth_mm"], 180.0)
+                self.assertTrue(page.has_config_ui())
+                cfg_ui = page.get_config_ui()
+                self.assertIn("window.orca.getConfig", cfg_ui)
+                self.assertIn("window.orca.saveConfig", cfg_ui)
+                # Main Onshape tab should NOT contain the old inline settings drawer
+                page_ui = page.get_ui()
+                self.assertNotIn("settings-drawer", page_ui)
+                self.assertNotIn("btn-toggle-settings", page_ui)
 
-                page.get_config = lambda: '{"bed_width_mm": 256, "bed_depth_mm": 256}'  # type: ignore[attr-defined]
+                page.get_config = lambda: '{"access_key": "ak_host_1234", "secret_key": "sk_host_5678", "bed_width_mm": 256, "bed_depth_mm": 256}'  # type: ignore[attr-defined]
                 page.save_config = lambda s: saved_host_cfgs.append(s) or True  # type: ignore[attr-defined]
 
                 page.on_message({"type": "ready"})
                 snap = page.sent_messages[-1]["snapshot"]
+                self.assertTrue(snap["settings"]["has_keys"])
+                self.assertEqual(snap["settings"]["access_key_preview"], "ak_h...34")
                 self.assertEqual(snap["settings"]["bed_width_mm"], 256.0)
                 self.assertEqual(snap["settings"]["bed_depth_mm"], 256.0)
 
