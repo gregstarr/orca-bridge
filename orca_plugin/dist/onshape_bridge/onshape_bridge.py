@@ -5,9 +5,9 @@
 # [tool.orcaslicer.plugin]
 # id = "onshape_bridge"
 # name = "Onshape Bridge"
-# version = "1.0.0"
+# version = "1.1.0"
 # author = "OrcaBridge"
-# description = "Pull Onshape Part Studios directly into OrcaSlicer with Composite Part assemblies, Face Print Pauses, Multi-Plate layouts, OrcaPartConfig roles/overrides, and smart microversion caching."
+# description = "Pull Onshape Part Studios directly into OrcaSlicer via 1-call glTF bulk export with Multi-Plate layouts, Face Print Pauses, Composite Part assemblies, OrcaPartConfig overrides, active preset preservation, and microversion caching."
 # ///
 
 """OrcaSlicer 2.5+ Self-Contained Plugin: Onshape Bridge.

@@ -39,9 +39,9 @@ PLUGIN_METADATA_HEADER = (
     "# [tool.orcaslicer.plugin]\n"
     '# id = "onshape_bridge"\n'
     '# name = "Onshape Bridge"\n'
-    '# version = "1.0.0"\n'
+    '# version = "1.1.0"\n'
     '# author = "OrcaBridge"\n'
-    '# description = "Pull Onshape Part Studios directly into OrcaSlicer with Composite Part assemblies, Face Print Pauses, Multi-Plate layouts, OrcaPartConfig roles/overrides, and smart microversion caching."\n'
+    '# description = "Pull Onshape Part Studios directly into OrcaSlicer via 1-call glTF bulk export with Multi-Plate layouts, Face Print Pauses, Composite Part assemblies, OrcaPartConfig overrides, active preset preservation, and microversion caching."\n'
     "# ///\n\n"
 )
 ALLOWED_TOP_LEVEL_MODULES = frozenset(getattr(sys, "stdlib_module_names", set())) | {
